@@ -156,7 +156,7 @@ export const SequencePlayer = forwardRef<PlayerHandle, { session: SessionManifes
         <IconButton title="Previous checkpoint" onClick={() => load(Math.max(0, idx - 1), 0, playing)}>
           <SkipBack size={14} />
         </IconButton>
-        <button onClick={toggle} className="flex h-8 w-8 items-center justify-center rounded-full bg-fg text-bg hover:bg-white" aria-label={playing ? "Pause" : "Play"}>
+        <button onClick={toggle} className="flex h-8 w-8 items-center justify-center rounded-full bg-fg text-bg hover:bg-fg/85" aria-label={playing ? "Pause" : "Play"}>
           {playing ? <Pause size={14} fill="currentColor" /> : <Play size={14} fill="currentColor" className="ml-0.5" />}
         </button>
         <IconButton title="Next checkpoint" onClick={() => load(Math.min(clips.length - 1, idx + 1), 0, playing)}>

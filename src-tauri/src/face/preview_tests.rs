@@ -99,6 +99,64 @@ fn avatar_gallery() {
     }
 }
 
+/// One preset at a few angles: `MERO_FACE_PRESET=preset:milo`.
+#[test]
+#[ignore]
+fn preset_portrait() {
+    use super::avatar::resolve;
+    let Some(dir) = out_dir() else { return };
+    let id = std::env::var("MERO_FACE_PRESET").unwrap_or_else(|_| "preset:milo".into());
+    let a = resolve(&id).expect("preset");
+    let (w, h) = (400u32, 520u32);
+    let mut sheet = Sheet::new(3, 1, w, h);
+    let mut r = AvatarRenderer::new();
+    for yaw in [0.0f32, 0.35, -0.5] {
+        let pose = AvatarPose { yaw, pitch: 0.04, roll: 0.0, center: Vec2::new(w as f32 / 2.0, h as f32 * 0.38), radius: h as f32 * 0.2 };
+        let opts = RenderOptions { placement: AvatarPlacement::Character, outlines: false, overlays: false, mirror: false, time: 0.0 };
+        let (f, _) = r.render(&a, pose, Expression { smile: 0.35, ..Default::default() }, &opts, w, h, None).unwrap();
+        sheet.push(&f);
+    }
+    sheet.save(&dir.join(format!("{}.png", id.trim_start_matches("preset:"))));
+}
+
+/// Each Face shape slider at -1, 0 and +1 (rows), on a neutral face.
+#[test]
+#[ignore]
+fn face_shape_sheet() {
+    use super::avatar::{resolve, Avatar, FaceShape};
+    let Some(dir) = out_dir() else { return };
+    let base = Avatar { shape: FaceShape::default(), ..resolve("preset:atlas").unwrap() };
+    let sliders: [(&str, fn(&mut FaceShape) -> &mut f32); 10] = [
+        ("width", |s| &mut s.width),
+        ("length", |s| &mut s.length),
+        ("jaw", |s| &mut s.jaw),
+        ("chin", |s| &mut s.chin),
+        ("eyeSpacing", |s| &mut s.eye_spacing),
+        ("eyeHeight", |s| &mut s.eye_height),
+        ("browHeight", |s| &mut s.brow_height),
+        ("noseLength", |s| &mut s.nose_length),
+        ("mouthHeight", |s| &mut s.mouth_height),
+        ("mouthWidth", |s| &mut s.mouth_width),
+    ];
+    let (w, h) = (240u32, 240u32);
+    let mut sheet = Sheet::new(sliders.len() as u32, 3, w, h);
+    let mut r = AvatarRenderer::new();
+    for v in [-1.0f32, 0.0, 1.0] {
+        for (name, field) in sliders {
+            let mut a = base.clone();
+            *field(&mut a.shape) = v;
+            let pose = AvatarPose { yaw: 0.0, pitch: 0.0, roll: 0.0, center: Vec2::new(w as f32 / 2.0, h as f32 * 0.42), radius: h as f32 * 0.22 };
+            let opts = RenderOptions { placement: AvatarPlacement::Character, outlines: false, overlays: false, mirror: false, time: 0.0 };
+            let (f, _) = r.render(&a, pose, Expression::default(), &opts, w, h, None).unwrap();
+            sheet.push(&f);
+            if v == 1.0 {
+                eprintln!("column: {name}");
+            }
+        }
+    }
+    sheet.save(&dir.join("face-shape.png"));
+}
+
 fn load_sample() -> Option<Frame> {
     let path = std::env::var("MERO_FACE_SAMPLE").ok()?;
     let img = image::open(path).ok()?.to_rgba8();
@@ -301,4 +359,125 @@ fn mouth_sheet() {
         }
     }
     sheet.save(&dir.join("mouths.png"));
+}
+
+/// Per-frame eye signals from a recorded camera clip, to measure eye jitter:
+///
+/// ```sh
+/// MERO_FACE_VIDEO=seg-001.camera.mp4 cargo test --release --lib face::preview_tests::eye_probe -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore]
+fn eye_probe() {
+    use super::tracking::FaceTracker;
+    use super::TrackingEngine;
+    use std::io::Read;
+    let Ok(path) = std::env::var("MERO_FACE_VIDEO") else { return };
+    let (w, h) = (640u32, 360u32);
+    let mut child = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-i", &path, "-vf", &format!("scale={w}:{h}"), "-f", "rawvideo", "-pix_fmt", "bgra", "-"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("ffmpeg");
+    let mut out = child.stdout.take().unwrap();
+    let mut t = match FaceTracker::new(TrackingEngine::MediaPipe) {
+        Ok(t) => t,
+        Err(e) => return eprintln!("no engine: {e}"),
+    };
+    let start = Instant::now();
+    let mut buf = vec![0u8; (w * h * 4) as usize];
+    let mut i = 0u32;
+    let mut prev: Option<(f32, f32, f32, f32)> = None;
+    let mut jerk = [0f32; 4];
+    while out.read_exact(&mut buf).is_ok() {
+        let f = Frame::new(w, h, buf.clone());
+        let now = start + std::time::Duration::from_millis(i as u64 * 33);
+        i += 1;
+        let Some(face) = t.update(&f, now, 0.5) else { continue };
+        let e = face.expression;
+        let r = &face.regions;
+        let cur = (e.blink_a, e.blink_b, e.gaze_x, e.gaze_y);
+        if let Some(p) = prev {
+            jerk[0] += (cur.0 - p.0).abs();
+            jerk[1] += (cur.1 - p.1).abs();
+            jerk[2] += (cur.2 - p.2).abs();
+            jerk[3] += (cur.3 - p.3).abs();
+        }
+        prev = Some(cur);
+        eprintln!(
+            "{i:4} blink {:.2} {:.2} gaze {:+.2} {:+.2} pupil {} {} yaw {:+.2} smile {:+.2}",
+            e.blink_a,
+            e.blink_b,
+            e.gaze_x,
+            e.gaze_y,
+            if r.pupil_a.is_some() { "A" } else { "-" },
+            if r.pupil_b.is_some() { "B" } else { "-" },
+            face.pose.yaw,
+            e.smile
+        );
+    }
+    let n = i.max(2) as f32 - 1.0;
+    eprintln!("mean |d|/frame: blink_a {:.3} blink_b {:.3} gaze_x {:.3} gaze_y {:.3}", jerk[0] / n, jerk[1] / n, jerk[2] / n, jerk[3] / n);
+}
+
+/// Tracker noise on a still face: the sample portrait, shifted by sub-pixel amounts and
+/// with sensor noise added, frame after frame. The face does not move its eyes or blink,
+/// so every change in blink or gaze is noise the avatar would show as flicker.
+#[test]
+#[ignore]
+fn eye_noise() {
+    use super::tracking::FaceTracker;
+    use super::TrackingEngine;
+    let Some(src) = load_sample() else { return };
+    let mut t = match FaceTracker::new(TrackingEngine::MediaPipe) {
+        Ok(t) => t,
+        Err(e) => return eprintln!("no engine: {e}"),
+    };
+    let (w, h) = (src.width as usize, src.height as usize);
+    let start = Instant::now();
+    let mut rng = 12345u32;
+    let mut noise = || {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        (rng % 13) as f32 - 6.0
+    };
+    let mut rows = Vec::new();
+    for i in 0..150u32 {
+        let (dx, dy) = ((i as f32 * 0.37).sin() * 1.5, (i as f32 * 0.23).cos() * 1.0);
+        let mut data = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let (sx, sy) = ((x as f32 + dx).clamp(0.0, w as f32 - 2.0), (y as f32 + dy).clamp(0.0, h as f32 - 2.0));
+                let (x0, y0) = (sx as usize, sy as usize);
+                let (fx, fy) = (sx - x0 as f32, sy - y0 as f32);
+                let n = noise();
+                for c in 0..3 {
+                    let p = |xx: usize, yy: usize| src.data[(yy * w + xx) * 4 + c] as f32;
+                    let v = p(x0, y0) * (1.0 - fx) * (1.0 - fy) + p(x0 + 1, y0) * fx * (1.0 - fy) + p(x0, y0 + 1) * (1.0 - fx) * fy + p(x0 + 1, y0 + 1) * fx * fy;
+                    data[(y * w + x) * 4 + c] = (v + n).clamp(0.0, 255.0) as u8;
+                }
+                data[(y * w + x) * 4 + 3] = 255;
+            }
+        }
+        let f = Frame::new(w as u32, h as u32, data);
+        let now = start + std::time::Duration::from_millis(i as u64 * 33);
+        let Some(face) = t.update(&f, now, 0.5) else { continue };
+        let e = face.expression;
+        if i >= 30 {
+            rows.push([e.blink_a, e.blink_b, e.gaze_x, e.gaze_y, e.smile]);
+        }
+        if std::env::var("MERO_VERBOSE").is_ok() {
+            eprintln!("{i:3} blink {:.2} {:.2} gaze {:+.3} {:+.3} smile {:+.2} pupil {:?}", e.blink_a, e.blink_b, e.gaze_x, e.gaze_y, e.smile, face.regions.pupil_a.is_some());
+        }
+    }
+    let names = ["blink_a", "blink_b", "gaze_x", "gaze_y", "smile"];
+    for (k, name) in names.iter().enumerate() {
+        let v: Vec<f32> = rows.iter().map(|r| r[k]).collect();
+        let n = v.len().max(1) as f32;
+        let mean = v.iter().sum::<f32>() / n;
+        let sd = (v.iter().map(|x| (x - mean).powi(2)).sum::<f32>() / n).sqrt();
+        let step = v.windows(2).map(|p| (p[1] - p[0]).abs()).fold(0.0, f32::max);
+        eprintln!("{name:>8}: mean {mean:+.3} sd {sd:.3} max step {step:.3}");
+    }
 }

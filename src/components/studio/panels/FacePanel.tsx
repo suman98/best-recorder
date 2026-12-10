@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { Box, Cat, Crosshair, Download, Palette, Pencil, Plus, Power, ScanFace, ShieldCheck, Sparkles, Trash2, Upload, UserRound, Wand } from "lucide-react";
+import { Box, Cat, Crosshair, Download, Loader2, Palette, Pencil, Plus, Power, ScanFace, ShieldCheck, Sparkles, Trash2, Upload, UserRound, Wand } from "lucide-react";
 import { useStudio } from "../../../store/studio";
 import { api, errorText } from "../../../lib/api";
 import {
@@ -20,6 +20,9 @@ import type { Avatar, FaceMode, FaceSettings, FaceStatus, TrackingEngine } from 
 import { Banner, Button, Field, Section, Segmented, Select, Slider, Switch } from "../../ui";
 import { cx } from "../../../lib/format";
 import { AvatarEditor } from "./AvatarEditor";
+import { BackgroundImagePicker } from "./BackgroundImagePicker";
+import { CameraBackgroundField } from "./LayoutPanel";
+import { useSidebarTab } from "../sidebarTab";
 
 const modeIcon: Record<FaceMode, ReactNode> = {
   original: <UserRound size={16} />,
@@ -63,7 +66,8 @@ export function FacePanel() {
   const avatars = useStudio((s) => s.avatars);
   const refreshAvatars = useStudio((s) => s.refreshAvatars);
   const toast = useStudio((s) => s.toast);
-  const [editing, setEditing] = useState<Avatar | null>(null);
+  const setTab = useSidebarTab((s) => s.setTab);
+  const [editing, setEditing] = useState<{ avatar: Avatar; notes?: string[] } | null>(null);
   const active = faceActive(face);
   const status = useFaceStatus(active && hasCamera);
   const avatarMode = isAvatarMode(face.mode);
@@ -101,7 +105,18 @@ export function FacePanel() {
           ) : undefined
         }
       >
-        {!cameraChosen && <p className="text-[11.5px] leading-snug text-faint">Choose a camera under Sources to use avatars and face effects.</p>}
+        {!cameraChosen && (
+          <Banner
+            kind="info"
+            action={
+              <Button className="h-7 shrink-0 px-2.5 text-[12px]" onClick={() => setTab("sources")}>
+                Choose camera
+              </Button>
+            }
+          >
+            Avatars and face effects need a camera.
+          </Banner>
+        )}
         <div className="grid grid-cols-3 gap-1.5" role="radiogroup" aria-label="Face mode">
           {faceModes.map((m) => (
             <button
@@ -121,7 +136,7 @@ export function FacePanel() {
           ))}
         </div>
 
-        {avatarMode && <AvatarPicker face={face} onEdit={setEditing} />}
+        {avatarMode && <AvatarPicker face={face} onEdit={(avatar, notes) => setEditing({ avatar, notes })} />}
 
         {avatarMode && (
           <Field label="Placement">
@@ -130,12 +145,14 @@ export function FacePanel() {
               value={face.placement}
               onChange={(placement) => setFace({ placement })}
               options={[
-                { value: "character", label: "Whole character", title: "Head and shoulders on the avatar's own backdrop" },
+                { value: "character", label: "Whole character", title: "Head and shoulders on a backdrop of their own" },
                 { value: "face", label: "Over my face", title: "Only the head, drawn over yours in the live camera" },
               ]}
             />
           </Field>
         )}
+
+        {avatarMode && face.placement === "character" ? <CharacterBackdropField face={face} setFace={setFace} /> : <CameraBackgroundControl />}
 
         {face.mode === "cartoon" && (
           <Field label="Cartoon strength" hint={`${Math.round(face.cartoonStrength * 100)}%`}>
@@ -198,8 +215,67 @@ export function FacePanel() {
         </Section>
       )}
 
-      {editing && <AvatarEditor initial={editing} onCancel={() => setEditing(null)} onSave={saveEdited} />}
+      {editing && <AvatarEditor initial={editing.avatar} notes={editing.notes} onCancel={() => setEditing(null)} onSave={saveEdited} />}
     </>
+  );
+}
+
+/** The camera background (same setting as in the Layout tab), for when your camera shows. */
+function CameraBackgroundControl() {
+  const cam = useStudio((s) => s.layouts[s.config.mode].camera);
+  const setLayout = useStudio((s) => s.setLayout);
+  const supported = useStudio((s) => !!s.env?.cameraEffectsSupported);
+  return <CameraBackgroundField cam={cam} supported={supported} setCam={(patch) => setLayout((l) => ({ ...l, camera: { ...l.camera, ...patch } }), false)} />;
+}
+
+type SetFace = (patch: Partial<FaceSettings> | ((f: FaceSettings) => FaceSettings)) => void;
+
+/** The picture behind a whole character (any avatar); off = the avatar's own backdrop. */
+function CharacterBackdropField({ face, setFace }: { face: FaceSettings; setFace: SetFace }) {
+  // "Image" stays open while choosing a first picture; a set picture always shows that tab.
+  const [wantImage, setWantImage] = useState(false);
+  const b = face.backdrop;
+  const tab = b.image || wantImage ? "image" : "avatar";
+  const set = (patch: Partial<FaceSettings["backdrop"]>) => setFace((f) => ({ ...f, backdrop: { ...f.backdrop, ...patch } }));
+  return (
+    <Field label="Background">
+      <div className="space-y-2.5">
+        <Segmented
+          size="sm"
+          value={tab}
+          onChange={(t) => {
+            setWantImage(t === "image");
+            if (t === "avatar") set({ image: null });
+          }}
+          options={[
+            { value: "avatar", label: "Avatar's own", title: "The backdrop color or picture set in the avatar" },
+            { value: "image", label: "Image", title: "Put a picture behind the character" },
+          ]}
+        />
+        {tab === "image" && (
+          <>
+            <BackgroundImagePicker
+              label="Character background picture"
+              value={b.image}
+              onChange={(image) => set({ image })}
+              onRemoved={(id) => b.image === id && set({ image: null })}
+            />
+            {b.image ? (
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Blur" hint={`${Math.round(b.blur * 100)}%`}>
+                  <Slider value={b.blur} min={0} max={1} onChange={(blur) => set({ blur })} />
+                </Field>
+                <Field label="Dim" hint={`${Math.round(b.dim * 100)}%`}>
+                  <Slider value={b.dim} min={0} max={1} onChange={(dim) => set({ dim })} />
+                </Field>
+              </div>
+            ) : (
+              <p className="text-[11.5px] leading-snug text-faint">Add or pick a picture or GIF. The avatar's own backdrop shows until you do.</p>
+            )}
+          </>
+        )}
+      </div>
+    </Field>
   );
 }
 
@@ -208,7 +284,7 @@ function TrackingPill({ status }: { status: FaceStatus }) {
   const warn = status.tracking === "unavailable" || status.tracking === "lost" || status.showing === "fallback";
   if (status.tracking === "off") return null;
   return (
-    <span className={cx("inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium", ok ? "bg-ok/15 text-ok" : warn ? "bg-pause/15 text-[#ffd99a]" : "bg-raised text-dim")}>
+    <span className={cx("inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium", ok ? "bg-ok/15 text-ok" : warn ? "bg-pause/15 text-warn-fg" : "bg-raised text-dim")}>
       <span className={cx("h-1.5 w-1.5 rounded-full", ok ? "bg-ok" : warn ? "bg-pause" : "bg-faint")} />
       {trackLabel[status.tracking]}
     </span>
@@ -331,8 +407,10 @@ export function AvatarPortrait({ avatar, size, yaw = 0.25, className }: { avatar
   return src ? <img src={src} alt={avatar.name} draggable={false} className={className} /> : <div className={cx("animate-pulse bg-raised", className)} />;
 }
 
-function AvatarPicker({ face, onEdit }: { face: FaceSettings; onEdit: (a: Avatar) => void }) {
+function AvatarPicker({ face, onEdit }: { face: FaceSettings; onEdit: (a: Avatar, notes?: string[]) => void }) {
   const avatars = useStudio((s) => s.avatars);
+  const hasCamera = useStudio((s) => !!s.config.cameraId && !!s.status?.camera.active);
+  const [scanning, setScanning] = useState(false);
   const setFace = useStudio((s) => s.setFace);
   const refreshAvatars = useStudio((s) => s.refreshAvatars);
   const toast = useStudio((s) => s.toast);
@@ -355,7 +433,7 @@ function AvatarPicker({ face, onEdit }: { face: FaceSettings; onEdit: (a: Avatar
     }));
 
   const importFile = async () => {
-    const path = await open({ multiple: false, directory: false, filters: [{ name: "Mero avatar", extensions: ["json"] }] });
+    const path = await open({ multiple: false, directory: false, filters: [{ name: "MyEasyRecorder avatar", extensions: ["json"] }] });
     if (typeof path !== "string") return;
     try {
       const a = await api.importAvatar(path);
@@ -368,7 +446,7 @@ function AvatarPicker({ face, onEdit }: { face: FaceSettings; onEdit: (a: Avatar
   };
 
   const exportFile = async (a: Avatar) => {
-    const path = await save({ defaultPath: `${a.name}.mero-avatar.json`, filters: [{ name: "Mero avatar", extensions: ["json"] }] });
+    const path = await save({ defaultPath: `${a.name}.myeasyrecorder-avatar.json`, filters: [{ name: "MyEasyRecorder avatar", extensions: ["json"] }] });
     if (!path) return;
     try {
       await api.exportAvatar(a, path);
@@ -390,6 +468,19 @@ function AvatarPicker({ face, onEdit }: { face: FaceSettings; onEdit: (a: Avatar
   };
 
   const blank = avatars?.presets.find((a) => a.id === "preset:nova");
+
+  const scanFace = async () => {
+    setScanning(true);
+    try {
+      const scan = await api.avatarFromFace();
+      onEdit(scan.avatar, scan.notes);
+    } catch (e) {
+      toast("error", errorText(e));
+    } finally {
+      setScanning(false);
+    }
+  };
+  const scanTitle = hasCamera ? "Make a 3D avatar that looks like you from your camera (takes a few seconds)" : "Turn on your camera first";
 
   return (
     <div className="space-y-2">
@@ -416,13 +507,30 @@ function AvatarPicker({ face, onEdit }: { face: FaceSettings; onEdit: (a: Avatar
             New
           </button>
         )}
+        {custom && (
+          <button
+            title={scanTitle}
+            disabled={!hasCamera || scanning}
+            onClick={scanFace}
+            className="flex aspect-square flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-accent/60 text-center text-[11px] leading-tight text-dim hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
+          >
+            {scanning ? <Loader2 size={16} className="animate-spin" /> : <ScanFace size={16} />}
+            {scanning ? "Scanning…" : "From my face"}
+          </button>
+        )}
       </div>
-      {custom && list.length === 0 && <p className="text-[11.5px] leading-snug text-faint">Create an avatar, customize a ready-made one, or import an avatar file.</p>}
+      {scanning && <p className="text-[11.5px] leading-snug text-dim">Look straight at the camera with a relaxed face and your mouth closed.</p>}
+      {custom && list.length === 0 && !scanning && <p className="text-[11.5px] leading-snug text-faint">Make an avatar from your face, create one from scratch, customize a ready-made one, or import an avatar file.</p>}
       {!custom && list.length > 0 && !selected && <p className="text-[11.5px] text-faint">Pick an avatar.</p>}
       <div className="flex flex-wrap gap-1.5">
         {selected && !custom && (
           <Button className="h-7 px-2.5 text-[12px]" onClick={() => onEdit(cloneAvatar(selected, `My ${selected.name}`))} title="Make your own version of this avatar">
             <Pencil size={12} /> Customize
+          </Button>
+        )}
+        {mode === "avatar3d" && (
+          <Button className="h-7 px-2.5 text-[12px]" onClick={scanFace} disabled={!hasCamera || scanning} title={scanTitle}>
+            {scanning ? <Loader2 size={12} className="animate-spin" /> : <ScanFace size={12} />} {scanning ? "Scanning…" : "From my face"}
           </Button>
         )}
         {selected && custom && (
@@ -445,7 +553,7 @@ function AvatarPicker({ face, onEdit }: { face: FaceSettings; onEdit: (a: Avatar
           </>
         )}
         {custom && (
-          <Button variant="ghost" className="h-7 px-2.5 text-[12px]" onClick={importFile} title="Add an avatar file exported from Mero Recorder">
+          <Button variant="ghost" className="h-7 px-2.5 text-[12px]" onClick={importFile} title="Add an avatar file exported from MyEasyRecorder">
             <Upload size={12} /> Import
           </Button>
         )}

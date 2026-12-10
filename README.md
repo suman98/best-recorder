@@ -1,6 +1,6 @@
-# Mero Recorder
+# MyEasyRecorder
 
-Desktop recording studio built with **Rust + Tauri 2 + React/TypeScript**. Mero Recorder can:
+Desktop recording studio built with **Rust + Tauri 2 + React/TypeScript**. MyEasyRecorder can:
 
 - record your screen, a single window or a custom region;
 - add a webcam overlay you can move and resize while recording, with background blur or removal;
@@ -22,17 +22,21 @@ pnpm bundle                    # release bundle with ffmpeg + ffprobe included
 
 **Licence note:** these are GPL builds (they include libx264). If you distribute the app with them, the GPL obligations for ffmpeg apply. BtbN also publishes `-lgpl` builds, which leave out x264; the hardware encoders still work with those.
 
+### App name: release vs dev
+
+Release bundles (`pnpm bundle`, `pnpm build:mac`, `pnpm build:window`, CI) are named **MyEasyRecorder** (`com.myeasyrecorder.desktop`); `src-tauri/tauri.bundle.conf.json` sets that. Everything else (`pnpm tauri dev`, `pnpm tauri build --debug`) uses `src-tauri/tauri.conf.json` and is named **MyEasyRecorderDev** (`com.myeasyrecorder.desktop.dev`). The two install side by side and keep separate permissions, settings and data folders.
+
 ### macOS permissions during development
 
 macOS ties Screen Recording, Camera and Microphone permissions to the app's code signature. Two things follow from that:
 
-1. **Launch the bundled app** (Finder, Dock or `open`), not the bare binary from a terminal. When you launch the binary from a terminal, macOS checks the terminal's permissions instead of Mero Recorder's. Without camera permission, the process is killed the moment it touches the camera.
+1. **Launch the bundled app** (Finder, Dock or `open`), not the bare binary from a terminal. When you launch the binary from a terminal, macOS checks the terminal's permissions instead of the app's. Without camera permission, the process is killed the moment it touches the camera.
 2. Debug builds are signed ad-hoc, and each rebuild gets a new signature, which normally resets the permission. To avoid that, run this after each build:
 
 ```sh
 pnpm tauri build --debug --bundles app
-./scripts/sign-dev.sh          # signs bundled helpers, then the app with: designated => identifier "com.mero.recorder"
-open "src-tauri/target/debug/bundle/macos/Mero Recorder.app"
+./scripts/sign-dev.sh          # signs bundled helpers, then the app with: designated => identifier "com.myeasyrecorder.desktop.dev"
+open "src-tauri/target/debug/bundle/macos/MyEasyRecorderDev.app"
 ```
 
 Grant Screen Recording to that bundle once. The grant then survives later rebuilds.
@@ -105,7 +109,7 @@ The live preview runs through the same Rust renderer as the recording, so what y
 ### Storage
 
 ```
-~/Movies/Mero Recorder/
+~/Movies/MyEasyRecorder/          (dev builds: ~/Movies/MyEasyRecorderDev/)
   sessions/<id>/manifest.json, seg-001.mp4, seg-001.jpg, raw/…
   sessions/<id>/tracks/seg-001.{screen.mp4,camera.mp4,json}   source tracks (editable layout)
   sessions/<id>/seg-001.original.mp4                          kept after the first re-layout
@@ -130,7 +134,7 @@ cargo test --release render_bench -- --ignored --nocapture   # compositor timing
 
 Durations and A/V sync are checked with ffprobe. The Vision segmentation test runs on macOS. `.github/workflows/ci.yml` builds, tests and bundles the app on macOS, Windows and Linux.
 
-**Real-device self-test:** create `~/Movies/Mero Recorder/selftest.flag` (or set `MERO_SELFTEST=1`) and launch the app. The self-test:
+**Real-device self-test:** create `~/Movies/MyEasyRecorder/selftest.flag` (`MyEasyRecorderDev/` for dev builds) (or set `MERO_SELFTEST=1`) and launch the app. The self-test:
 1. Records three checkpoints with screen, camera and mic, with an 80 ms lip-sync delay and source tracks on. During the session it changes the layout live, drags the camera bubble, and switches the camera background to blur and then cut-out.
 2. Re-lays-out checkpoint 1 from its tracks, then restores the original.
 3. Deletes the middle checkpoint and exports at 1080×1920.

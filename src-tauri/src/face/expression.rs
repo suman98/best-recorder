@@ -278,7 +278,14 @@ pub struct Metrics {
     pub brow_a: f32,
     pub brow_b: f32,
     pub gaze: Option<Vec2>,
+    /// Per-eye pupil offsets (the average is `gaze`).
+    pub gaze_a: Option<Vec2>,
+    pub gaze_b: Option<Vec2>,
 }
+
+/// How far (in eye half-widths) a pupil can move up or down from the corner line: the
+/// vertical gaze is scaled by this so both axes span about -1..1.
+const GAZE_Y_SPAN: f32 = 0.35;
 
 /// Measure a face turned by `yaw` and tilted by `pitch` (radians). Horizontal distances are
 /// in eye distances; vertical ones are corrected for the turn (which shrinks the eye
@@ -316,14 +323,19 @@ pub fn measure(r: &FaceRegions, yaw: f32, pitch: f32) -> Option<Metrics> {
         centroid(e).y - centroid(b).y
     };
     let (ba, bb) = (tf_all(&r.brow_a), tf_all(&r.brow_b));
+    // Pupil offset from the middle of the eye corners, in eye half-widths. The corners stay
+    // put while the lids move, so blinks and squints don't read as looking up or down; the
+    // vertical offset uses the eye width too (its height shrinks as the eye narrows).
     let gaze_of = |pupil: Option<Vec2>, e: &[Vec2]| -> Option<Vec2> {
         let p = tf(pupil?);
-        let (lo, hi) = bounds(e)?;
-        let c = lo.mid(hi);
-        let (hw, hh) = (((hi.x - lo.x) / 2.0).max(1e-3), ((hi.y - lo.y) / 2.0).max(1e-3));
-        Some(Vec2::new((p.x - c.x) / hw, (p.y - c.y) / hh))
+        let l = e.iter().copied().min_by(|a, b| a.x.total_cmp(&b.x))?;
+        let rc = e.iter().copied().max_by(|a, b| a.x.total_cmp(&b.x))?;
+        let c = l.mid(rc);
+        let hw = ((rc.x - l.x) / 2.0).max(1e-3);
+        Some(Vec2::new((p.x - c.x) / hw, (p.y - c.y) / (hw * GAZE_Y_SPAN)))
     };
-    let gaze = match (gaze_of(r.pupil_a, &ea), gaze_of(r.pupil_b, &eb)) {
+    let (gaze_a, gaze_b) = (gaze_of(r.pupil_a, &ea), gaze_of(r.pupil_b, &eb));
+    let gaze = match (gaze_a, gaze_b) {
         (Some(a), Some(b)) => Some(a.mid(b)),
         (a, b) => a.or(b),
     };
@@ -336,6 +348,8 @@ pub fn measure(r: &FaceRegions, yaw: f32, pitch: f32) -> Option<Metrics> {
         brow_a: brow(&ba, &ea),
         brow_b: brow(&bb, &eb),
         gaze,
+        gaze_a,
+        gaze_b,
     })
 }
 
@@ -347,8 +361,42 @@ struct Baseline {
     mouth_half: f32,
     corner_lift: f32,
     brow: f32,
-    gaze: Vec2,
+    /// Each pupil's resting offset (eyes are rarely symmetric, so they are kept apart:
+    /// losing one pupil for a frame must not shift the gaze).
+    gaze_a: Vec2,
+    gaze_b: Vec2,
+    gaze_na: u32,
+    gaze_nb: u32,
     samples: u32,
+}
+
+impl Baseline {
+    fn averaged(&self) -> Baseline {
+        let n = self.samples.max(1) as f32;
+        let avg = |g: Vec2, k: u32| if k > 0 { g * (1.0 / k as f32) } else { Vec2::default() };
+        Baseline {
+            eye_open: self.eye_open / n,
+            mouth_width: self.mouth_width / n,
+            mouth_half: self.mouth_half / n,
+            corner_lift: self.corner_lift / n,
+            brow: self.brow / n,
+            gaze_a: avg(self.gaze_a, self.gaze_na),
+            gaze_b: avg(self.gaze_b, self.gaze_nb),
+            gaze_na: self.gaze_na.min(1),
+            gaze_nb: self.gaze_nb.min(1),
+            samples: self.samples,
+        }
+    }
+}
+
+/// Gaze gain over the measured pupil offset, and the soft dead zone that keeps a steady
+/// look steady (pupil detection jitters by a few hundredths).
+const GAZE_GAIN: f32 = 1.5;
+const GAZE_DEADZONE: f32 = 0.05;
+
+/// Shrinks values near zero smoothly: |v| < ~z mostly vanishes, |v| > 2z passes unchanged.
+fn soft_zone(v: f32, z: f32) -> f32 {
+    v * smoothstep(0.0, 2.0 * z, v.abs())
 }
 
 pub struct ExpressionAnalyzer {
@@ -364,6 +412,8 @@ pub struct ExpressionAnalyzer {
     f_brow_b: OneEuro,
     f_gx: OneEuro,
     f_gy: OneEuro,
+    /// The last gaze seen with an open eye, held through blinks.
+    gaze_hold: Vec2,
     closed_for: f32,
     mood_scores: [f32; 6],
     last: Expression,
@@ -390,8 +440,10 @@ impl ExpressionAnalyzer {
             f_smile: OneEuro::new(2.5, 1.5),
             f_brow_a: OneEuro::new(2.5, 1.5),
             f_brow_b: OneEuro::new(2.5, 1.5),
-            f_gx: OneEuro::new(3.0, 1.0),
-            f_gy: OneEuro::new(3.0, 1.0),
+            // Gaze: steady when looking at one spot, but a glance (a fast move) gets through.
+            f_gx: OneEuro::new(1.2, 0.4),
+            f_gy: OneEuro::new(1.2, 0.4),
+            gaze_hold: Vec2::default(),
             closed_for: 0.0,
             mood_scores: [0.0; 6],
             last: Expression::default(),
@@ -419,20 +471,18 @@ impl ExpressionAnalyzer {
             a.mouth_half += half;
             a.corner_lift += m.corner_lift;
             a.brow += brow;
-            a.gaze = a.gaze + m.gaze.unwrap_or_default();
+            if let Some(g) = m.gaze_a {
+                a.gaze_a = a.gaze_a + g;
+                a.gaze_na += 1;
+            }
+            if let Some(g) = m.gaze_b {
+                a.gaze_b = a.gaze_b + g;
+                a.gaze_nb += 1;
+            }
             a.samples += 1;
             self.capturing -= 1;
             if self.capturing == 0 {
-                let n = a.samples as f32;
-                self.base = Baseline {
-                    eye_open: a.eye_open / n,
-                    mouth_width: a.mouth_width / n,
-                    mouth_half: a.mouth_half / n,
-                    corner_lift: a.corner_lift / n,
-                    brow: a.brow / n,
-                    gaze: a.gaze * (1.0 / n),
-                    samples: a.samples,
-                };
+                self.base = a.averaged();
                 log::debug!("face: expression baseline {:?}", self.base);
             }
         }
@@ -440,12 +490,13 @@ impl ExpressionAnalyzer {
             self.base
         } else {
             // Until the seed completes, judge against the frames seen so far.
-            let a = self.capture_acc;
-            let n = a.samples.max(1) as f32;
-            Baseline { eye_open: a.eye_open / n, mouth_width: a.mouth_width / n, mouth_half: a.mouth_half / n, corner_lift: a.corner_lift / n, brow: a.brow / n, gaze: a.gaze * (1.0 / n), samples: 0 }
+            Baseline { samples: 0, ..self.capture_acc.averaged() }
         };
 
-        let blink = |open: f32| 1.0 - smoothstep(b.eye_open * 0.45, b.eye_open * 0.85, open);
+        // An open eye stays fully open through the landmark jitter (and a slight squint);
+        // only a clear narrowing starts a blink.
+        let blink = |open: f32| 1.0 - smoothstep(b.eye_open * 0.4, b.eye_open * 0.75, open);
+        let (blink_a, blink_b) = (blink(m.eye_open_a), blink(m.eye_open_b));
         let mouth_open = smoothstep(0.04, 0.5, m.mouth_gap);
         let width_term = (m.mouth_width - b.mouth_width) / (0.16 * b.mouth_width.max(0.1));
         let lift_term = (m.corner_lift - b.corner_lift) / 0.05;
@@ -455,11 +506,22 @@ impl ExpressionAnalyzer {
             smile *= 1.0 - mouth_open;
         }
         let brow_rel = |d: f32| ((d - b.brow) / 0.07).clamp(-1.0, 1.0);
-        let gaze = m.gaze.map(|g| (g - b.gaze) * 1.6).unwrap_or_default();
+        // Gaze from the eyes that are open enough to see the pupil (a closing lid hides it
+        // and drags the dark centroid), each against its own resting offset. With no
+        // usable eye, keep the last gaze rather than snapping to the center.
+        let rel = |g: Option<Vec2>, blink: f32, base: Vec2| g.filter(|_| blink < 0.3).map(|g| g - base);
+        let gaze = match (rel(m.gaze_a, blink_a, b.gaze_a), rel(m.gaze_b, blink_b, b.gaze_b)) {
+            (Some(a), Some(b)) => Some(a.mid(b)),
+            (a, b) => a.or(b),
+        };
+        if let Some(g) = gaze {
+            self.gaze_hold = Vec2::new(soft_zone(g.x * GAZE_GAIN, GAZE_DEADZONE), soft_zone(g.y * GAZE_GAIN, GAZE_DEADZONE));
+        }
+        let gaze = self.gaze_hold;
 
         let e = Expression {
-            blink_a: self.f_blink_a.filter(blink(m.eye_open_a), dt).clamp(0.0, 1.0),
-            blink_b: self.f_blink_b.filter(blink(m.eye_open_b), dt).clamp(0.0, 1.0),
+            blink_a: self.f_blink_a.filter(blink_a, dt).clamp(0.0, 1.0),
+            blink_b: self.f_blink_b.filter(blink_b, dt).clamp(0.0, 1.0),
             gaze_x: self.f_gx.filter(gaze.x.clamp(-1.0, 1.0), dt),
             gaze_y: self.f_gy.filter(gaze.y.clamp(-1.0, 1.0), dt),
             mouth_open: self.f_mouth.filter(mouth_open, dt).clamp(0.0, 1.0),
@@ -493,6 +555,15 @@ impl ExpressionAnalyzer {
             if (brow_rel(brow)).abs() < 0.3 {
                 self.base.brow += (brow - self.base.brow) * k * 0.5;
             }
+            // Where you usually look (the screen, near the camera) slowly becomes "at the
+            // camera", so the avatar keeps eye contact; glances away still show.
+            let drift = |base: &mut Vec2, g: Option<Vec2>, blink: f32| {
+                if let Some(g) = g.filter(|g| blink < 0.3 && (*g - *base).x.abs() < 0.35 && (*g - *base).y.abs() < 0.5) {
+                    *base = *base + (g - *base) * (k * 0.5);
+                }
+            };
+            drift(&mut self.base.gaze_a, m.gaze_a, blink_a);
+            drift(&mut self.base.gaze_b, m.gaze_b, blink_b);
         }
 
         let both_closed = e.blink_a > 0.7 && e.blink_b > 0.7;
@@ -531,11 +602,11 @@ pub mod tests_support {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A schematic face: eyes 100 px apart, controllable openness, mouth and brows.
-    pub fn synthetic(eye_open: f32, mouth_gap: f32, mouth_w: f32, lift: f32, brow: f32, roll: f32) -> FaceRegions {
+    pub(crate) fn synthetic(eye_open: f32, mouth_gap: f32, mouth_w: f32, lift: f32, brow: f32, roll: f32) -> FaceRegions {
         let c = Vec2::new(320.0, 240.0);
         let rot = |p: Vec2| c + (p - c).rotate(roll);
         let eye = |cx: f32| -> Vec<Vec2> {

@@ -232,10 +232,10 @@ export function Button({
       onClick={onClick}
       className={cx(
         "inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-3 font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40",
-        variant === "primary" && "bg-accent text-[#06101f] enabled:hover:bg-[#6aacff]",
+        variant === "primary" && "bg-accent text-on-accent enabled:hover:bg-accent-hover",
         variant === "secondary" && "border border-line-strong bg-raised text-fg enabled:hover:bg-hover",
         variant === "ghost" && "text-dim enabled:hover:bg-hover enabled:hover:text-fg",
-        variant === "danger" && "border border-rec/30 bg-rec/10 text-[#ff8a80] enabled:hover:bg-rec/20",
+        variant === "danger" && "border border-rec/30 bg-rec/10 text-rec-fg enabled:hover:bg-rec/20",
         className,
       )}
     >
@@ -295,8 +295,8 @@ export function Banner({ kind, children, action }: { kind: "error" | "warn" | "i
     <div
       className={cx(
         "flex items-start gap-3 rounded-lg border px-3 py-2.5 text-[12.5px] leading-snug",
-        kind === "error" && "border-rec/30 bg-rec/10 text-[#ffb4ae]",
-        kind === "warn" && "border-pause/30 bg-pause/10 text-[#ffd99a]",
+        kind === "error" && "border-rec/30 bg-rec/10 text-error-fg",
+        kind === "warn" && "border-pause/30 bg-pause/10 text-warn-fg",
         kind === "info" && "border-line bg-raised text-dim",
       )}
     >

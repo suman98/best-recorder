@@ -3,10 +3,10 @@
 <plist version="1.0">
 <dict>
   <key>NSCameraUsageDescription</key>
-  <string>Mero Recorder uses the camera to show and record your webcam overlay.</string>
+  <string>MyEasyRecorder uses the camera to show and record your webcam overlay.</string>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Mero Recorder records your microphone with your screen and camera.</string>
+  <string>MyEasyRecorder records your microphone with your screen and camera.</string>
   <key>NSScreenCaptureUsageDescription</key>
-  <string>Mero Recorder records your screen, windows and system audio.</string>
+  <string>MyEasyRecorder records your screen, windows and system audio.</string>
 </dict>
 </plist>

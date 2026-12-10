@@ -46,6 +46,7 @@ const defaultConfig: StudioConfig = {
   micEnabled: true,
   micId: null,
   micGain: 1,
+  noiseSuppression: true,
   systemAudio: false,
   width: 1920,
   height: 1080,
@@ -94,6 +95,8 @@ interface StudioStore {
   editorSessionId: string | null;
   toasts: Toast[];
   busy: boolean;
+  /** Seconds left in the pre-roll countdown before recording starts, or null. */
+  countdown: number | null;
   /** Floating mini recorder instead of the full studio window. */
   mini: boolean;
   /** Checkpoint panel open below the mini recorder bar. */
@@ -113,7 +116,9 @@ interface StudioStore {
   refreshAvatars: () => Promise<AvatarLibrary | null>;
   setSocialAspect: (id: string, custom?: { width: number; height: number }) => void;
   setResolution: (id: string) => void;
+  /** Starts recording after a short countdown; calling it again during the countdown cancels. */
   record: () => Promise<void>;
+  cancelCountdown: () => void;
   pause: () => Promise<void>;
   resume: () => Promise<void>;
   stop: () => Promise<void>;
@@ -134,6 +139,12 @@ let layoutFrame: number | undefined;
 let pendingLayout: { layout: Layout; animate: boolean } | null = null;
 let faceFrame: number | undefined;
 let toastId = 1;
+
+/** Seconds counted down before a new recording starts. */
+export const COUNTDOWN_SECS = 3;
+let countdownTimer: number | undefined;
+let countdownEnd: ((go: boolean) => void) | null = null;
+const nextPaint = () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
 
 export const useStudio = create<StudioStore>((set, get) => {
   const persist = () => {
@@ -206,6 +217,7 @@ export const useStudio = create<StudioStore>((set, get) => {
     editorSessionId: null,
     toasts: [],
     busy: false,
+    countdown: null,
     mini: false,
     miniExpanded: false,
     miniPanelAbove: false,
@@ -363,6 +375,31 @@ export const useStudio = create<StudioStore>((set, get) => {
     },
 
     record: async () => {
+      if (get().countdown !== null) return get().cancelCountdown();
+      if (get().busy || isLive(get().recorder.state)) return;
+      // Without FFmpeg the start fails anyway: report it now rather than after the countdown.
+      if (get().env?.ffmpeg) {
+        const go = await new Promise<boolean>((resolve) => {
+          countdownEnd = resolve;
+          let left = COUNTDOWN_SECS;
+          set({ countdown: left });
+          const tick = () => {
+            left -= 1;
+            if (left > 0) {
+              set({ countdown: left });
+              countdownTimer = window.setTimeout(tick, 1000);
+            } else {
+              countdownEnd = null;
+              set({ countdown: null });
+              resolve(true);
+            }
+          };
+          countdownTimer = window.setTimeout(tick, 1000);
+        });
+        if (!go) return;
+        // Let the overlay leave the screen before the first frame is captured.
+        await nextPaint();
+      }
       set({ busy: true });
       try {
         // Make sure the latest config reached the engine before starting.
@@ -376,6 +413,12 @@ export const useStudio = create<StudioStore>((set, get) => {
       } finally {
         set({ busy: false });
       }
+    },
+    cancelCountdown: () => {
+      window.clearTimeout(countdownTimer);
+      set({ countdown: null });
+      countdownEnd?.(false);
+      countdownEnd = null;
     },
     pause: async () => {
       set({ busy: true });

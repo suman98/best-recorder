@@ -1,7 +1,7 @@
 [package]
 name = "mero-recorder"
 version = "0.1.0"
-description = "Mero Recorder — screen, camera and social-format recording studio"
+description = "MyEasyRecorder — screen, camera and social-format recording studio"
 edition = "2021"
 rust-version = "1.92"
 
@@ -33,11 +33,12 @@ cpal = "0.18"
 nokhwa = { version = "0.10.11", features = ["input-native", "output-threaded"] }
 dirs = "6"
 which = "8"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 # Face transformation: MediaPipe face models through a pure-Rust ONNX runtime, vector
 # avatar rendering.
 tract-onnx = "0.23"
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
+nnnoiseless = { version = "0.5.2", default-features = false }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 device_query = "4"
@@ -51,6 +52,7 @@ xcap = "0.9"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
+block2 = "0.6"
 objc2-core-foundation = "0.3.2"
 objc2-foundation = "0.3.2"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWindow", "NSResponder", "NSView", "NSButton", "NSControl", "NSEvent"] }

@@ -15,6 +15,17 @@
   --color-rec: #f0453a;
   --color-pause: #f5a524;
   --color-ok: #3ccf8e;
+  --color-rec-hover: #ff5a4f;
+  --color-accent-hover: #6aacff;
+  --color-on-accent: #06101f;
+  --color-rec-fg: #ff8a80;
+  --color-error-fg: #ffb4ae;
+  --color-warn-fg: #ffd99a;
+  --color-scroll: #2e3542;
+  --color-knob: #f3f4f6;
+  --color-glyph-screen: #4c5568;
+  --color-glyph-camera: #c9ced8;
+  --color-glyph-edge: #0b0d12;
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", system-ui, sans-serif;
   --font-mono: "SF Mono", ui-monospace, "JetBrains Mono", Menlo, monospace;
 }
@@ -22,6 +33,37 @@
 :root {
   color-scheme: dark;
   accent-color: var(--color-accent);
+}
+
+/* Light theme: same token names, so every utility (bg-panel, text-dim, …) follows.
+   Applied by src/lib/theme.ts via <html data-theme="light">. */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --color-bg: #eef0f3;
+  --color-panel: #ffffff;
+  --color-raised: #f5f6f8;
+  --color-hover: #e8eaef;
+  --color-line: #e0e3e9;
+  --color-line-strong: #cdd2db;
+  --color-fg: #15181e;
+  --color-dim: #525a69;
+  --color-faint: #6a7282;
+  --color-control: #a3aab7;
+  --color-accent: #1f6fd6;
+  --color-rec: #e0362b;
+  --color-pause: #b56d00;
+  --color-ok: #148a57;
+  --color-rec-hover: #c92c22;
+  --color-accent-hover: #185fbb;
+  --color-on-accent: #ffffff;
+  --color-rec-fg: #c42a20;
+  --color-error-fg: #a8231a;
+  --color-warn-fg: #8a5300;
+  --color-scroll: #c3c9d3;
+  --color-knob: #ffffff;
+  --color-glyph-screen: #8a93a5;
+  --color-glyph-camera: #2c3340;
+  --color-glyph-edge: #ffffff;
 }
 
 html,
@@ -65,7 +107,7 @@ textarea {
   height: 8px;
 }
 ::-webkit-scrollbar-thumb {
-  background: #2e3542;
+  background: var(--color-scroll);
   border-radius: 8px;
 }
 ::-webkit-scrollbar-track {
@@ -89,7 +131,7 @@ input[type="range"]::-webkit-slider-thumb {
   height: 14px;
   margin-top: -5px;
   border-radius: 50%;
-  background: #f3f4f6;
+  background: var(--color-knob);
   box-shadow: 0 1px 3px rgb(0 0 0 / 0.5);
 }
 input[type="range"]:focus-visible {
@@ -113,8 +155,47 @@ input[type="range"]:disabled {
   animation: rec-pulse 1.4s ease-in-out infinite;
 }
 
+/* Pre-recording countdown. */
+@keyframes countdown-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes countdown-pop {
+  0% {
+    opacity: 0;
+    transform: scale(1.45);
+  }
+  55% {
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+@keyframes countdown-ring {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: var(--ring-len);
+  }
+}
+.countdown-in {
+  animation: countdown-in 160ms ease-out both;
+}
+.countdown-pop {
+  animation: countdown-pop 450ms cubic-bezier(0.2, 0.9, 0.25, 1) both;
+}
+.countdown-ring {
+  animation: countdown-ring 1s linear both;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .rec-pulse {
+  .rec-pulse,
+  .countdown-in,
+  .countdown-pop,
+  .countdown-ring {
     animation: none;
   }
 }

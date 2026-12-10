@@ -11,6 +11,7 @@ export function SocialPanel() {
   const tracking = useStudio((s) => s.tracking);
   const setTracking = useStudio((s) => s.setTracking);
   const placement = socialPlacementOf(layout);
+  const aspect = useStudio((s) => s.config.width / Math.max(1, s.config.height));
 
   return (
     <>
@@ -18,11 +19,12 @@ export function SocialPanel() {
         <Segmented<SocialPlacement>
           size="sm"
           value={placement}
-          onChange={(p) => setLayout((l) => applySocialPlacement(l, p), true)}
+          onChange={(p) => setLayout((l) => applySocialPlacement(l, p, aspect), true)}
           options={[
             { value: "top", label: "Top" },
             { value: "bottom", label: "Bottom" },
-            { value: "floating", label: "Floating" },
+            { value: "floating", label: "Float" },
+            { value: "custom", label: "Custom", title: "Drag and resize the screen and camera in the preview" },
             { value: "none", label: "None" },
           ]}
         />

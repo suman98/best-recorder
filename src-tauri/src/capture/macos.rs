@@ -5,7 +5,7 @@ use crate::audio::InputShared;
 use crate::error::{AppError, AppResult};
 use crate::frame::{pack_rows, Frame, FrameSlot, ScreenGeometry};
 use parking_lot::Mutex;
-use screencapturekit::cm::CMSampleBufferSCExt;
+use screencapturekit::cm::{CMSampleBufferSCExt, SCFrameStatus};
 use screencapturekit::cv::CVPixelBufferLockFlags;
 use screencapturekit::prelude::*;
 use screencapturekit::stream::delegate_trait::ErrorHandler;
@@ -127,7 +127,16 @@ impl SCStreamOutputTrait for VideoHandler {
         if !matches!(output_type, SCStreamOutputType::Screen) {
             return;
         }
-        // Idle frames (no change on screen) carry no pixels: keep the previous frame.
+        // Only complete frames hold the screen's content. Blank, suspended and stopped frames
+        // can carry an empty (black) buffer, which shows as a flash in the recording; idle
+        // frames carry nothing new. In all those cases the previous frame stays. The very first
+        // frame may be marked `Started`.
+        let have_frame = self.first.load(std::sync::atomic::Ordering::Relaxed);
+        match sample.frame_status() {
+            None | Some(SCFrameStatus::Complete) => {}
+            Some(SCFrameStatus::Started) if !have_frame => {}
+            Some(_) => return,
+        }
         let Some(pb) = sample.pixel_buffer() else { return };
         let Ok(guard) = pb.lock(CVPixelBufferLockFlags::READ_ONLY) else { return };
         let (w, h, stride) = (guard.width(), guard.height(), guard.bytes_per_row());

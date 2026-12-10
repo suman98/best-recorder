@@ -3,6 +3,7 @@ import { useStudio } from "../../store/studio";
 import { innerRect, pipPositionFromPx, pipRect } from "../../lib/geometry";
 import type { Layout } from "../../lib/types";
 import { cx } from "../../lib/format";
+import { CustomArranger } from "./CustomArranger";
 
 type Corner = "nw" | "ne" | "sw" | "se";
 
@@ -13,8 +14,8 @@ const snap = (v: number) => {
 };
 
 /**
- * Direct manipulation over the live preview: drag/resize the camera bubble in PiP layouts
- * and drag the divider in split layouts. Changes stream to the compositor immediately, so
+ * Direct manipulation over the live preview: drag/resize the camera bubble in PiP layouts,
+ * drag the divider in split layouts, and arrange both freely in custom layouts. Changes stream to the compositor immediately, so
  * they are baked into the recording at the moment they happen.
  */
 export function LayoutOverlay({ boxW, boxH }: { boxW: number; boxH: number }) {
@@ -26,6 +27,13 @@ export function LayoutOverlay({ boxW, boxH }: { boxW: number; boxH: number }) {
   const [hover, setHover] = useState(false);
   const drag = useRef<null | { kind: "move" | Corner | "split"; sx: number; sy: number; start: Layout; left: number; top: number; w: number; h: number }>(null);
   const [dragging, setDragging] = useState(false);
+
+  if (layout.kind === "custom") {
+    const showCamera = layout.cameraVisible && cameraActive;
+    const showScreen = layout.screenVisible && screenActive;
+    if (!showCamera && !showScreen) return null;
+    return <CustomArranger layout={layout} setLayout={setLayout} boxW={boxW} boxH={boxH} showScreen={showScreen} showCamera={showCamera} />;
+  }
 
   const showPip = layout.kind === "pip" && layout.cameraVisible && cameraActive && (screenActive || mode === "social");
   const showSplit = layout.kind === "split" && layout.cameraVisible && layout.screenVisible && cameraActive && screenActive;

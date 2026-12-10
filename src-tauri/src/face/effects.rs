@@ -99,7 +99,7 @@ fn downsample(src: &[u8], w: usize, h: usize, ch: usize, k: usize, dst: &mut Vec
 }
 
 /// Separable box blur (radius `r`) of an image with `ch` channels; edges clamp.
-fn box_blur(img: &mut [u8], tmp: &mut Vec<u8>, w: usize, h: usize, ch: usize, r: usize) {
+pub(super) fn box_blur(img: &mut [u8], tmp: &mut Vec<u8>, w: usize, h: usize, ch: usize, r: usize) {
     if w == 0 || h == 0 {
         return;
     }

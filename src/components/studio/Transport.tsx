@@ -80,7 +80,7 @@ export function Transport() {
               <Pause size={16} fill="currentColor" />
               Pause
             </button>
-            <button onClick={stop} title="Finish and open the editor (⌘⇧R)" className="flex h-11 items-center gap-2 rounded-full bg-fg px-5 font-semibold text-bg transition-colors hover:bg-white">
+            <button onClick={stop} title="Finish and open the editor (⌘⇧R)" className="flex h-11 items-center gap-2 rounded-full bg-fg px-5 font-semibold text-bg transition-colors hover:bg-fg/85">
               <Square size={12} fill="currentColor" />
               Finish
             </button>
@@ -95,7 +95,7 @@ export function Transport() {
               <Play size={15} fill="currentColor" />
               Resume
             </button>
-            <button onClick={stop} title="Finish and open the editor (⌘⇧R)" className="flex h-11 items-center gap-2 rounded-full bg-fg px-5 font-semibold text-bg transition-colors hover:bg-white">
+            <button onClick={stop} title="Finish and open the editor (⌘⇧R)" className="flex h-11 items-center gap-2 rounded-full bg-fg px-5 font-semibold text-bg transition-colors hover:bg-fg/85">
               <Square size={12} fill="currentColor" />
               Finish
             </button>
@@ -103,7 +103,7 @@ export function Transport() {
         ) : (
           <button
             onClick={record}
-            title="Start recording (⌘⇧R)"
+            title="Start recording after a 3-second countdown (⌘⇧R)"
             className="group flex h-11 items-center gap-2.5 rounded-full bg-rec pl-3 pr-5 font-semibold text-white shadow-[0_0_0_4px_rgba(240,69,58,0.18)] transition-transform hover:scale-[1.02] active:scale-[0.98]"
           >
             <span className="flex h-6 w-6 items-center justify-center rounded-full border-2 border-white/90">

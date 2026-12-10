@@ -1,3 +1,4 @@
+import { toCustom } from "./geometry";
 import type { Layout, RecordingMode, TrackingSettings } from "./types";
 
 export const defaultCamera = {
@@ -35,7 +36,8 @@ export const defaultLayouts: Record<RecordingMode, Layout> = {
 export interface LayoutPreset {
   id: string;
   label: string;
-  apply: (l: Layout) => Layout;
+  /** `aspect` is the canvas width / height. */
+  apply: (l: Layout, aspect: number) => Layout;
 }
 
 export const screenPresets: LayoutPreset[] = [
@@ -45,19 +47,23 @@ export const screenPresets: LayoutPreset[] = [
   { id: "split-left", label: "Camera left", apply: (l) => ({ ...l, kind: "split", splitSide: "left", splitRatio: 0.34, screenVisible: true, cameraVisible: true }) },
   { id: "screen", label: "Screen only", apply: (l) => ({ ...l, kind: "screenOnly", screenVisible: true }) },
   { id: "camera", label: "Camera only", apply: (l) => ({ ...l, kind: "cameraOnly", cameraVisible: true }) },
+  { id: "custom", label: "Custom", apply: (l, aspect) => ({ ...toCustom(l, aspect), screenVisible: true, cameraVisible: true }) },
 ];
 
-export type SocialPlacement = "top" | "bottom" | "floating" | "none";
+export type SocialPlacement = "top" | "bottom" | "floating" | "custom" | "none";
 
 export function socialPlacementOf(l: Layout): SocialPlacement {
+  if (l.kind === "custom") return "custom";
   if (!l.cameraVisible || l.kind === "screenOnly") return "none";
   if (l.kind === "pip") return "floating";
   if (l.kind === "split") return l.splitSide === "bottom" ? "bottom" : "top";
   return "top";
 }
 
-export function applySocialPlacement(l: Layout, p: SocialPlacement): Layout {
+export function applySocialPlacement(l: Layout, p: SocialPlacement, aspect: number): Layout {
   switch (p) {
+    case "custom":
+      return { ...toCustom(l, aspect), cameraVisible: true, screenVisible: true };
     case "top":
       return { ...l, kind: "split", splitSide: "top", cameraVisible: true, screenVisible: true };
     case "bottom":

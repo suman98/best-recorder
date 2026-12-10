@@ -1,7 +1,7 @@
 // Mirrors the serde types in src-tauri (camelCase JSON).
 
 export type RecordingMode = "screen" | "camera" | "social";
-export type LayoutKind = "screenOnly" | "cameraOnly" | "pip" | "split";
+export type LayoutKind = "screenOnly" | "cameraOnly" | "pip" | "split" | "custom";
 export type Side = "left" | "right" | "top" | "bottom";
 export type CameraShape = "circle" | "rect";
 export type CameraBackground = "none" | "blur" | "remove" | "image";
@@ -19,6 +19,10 @@ export interface CameraStyle {
   background?: CameraBackground;
   /** Background library image id, used when `background` is "image". */
   backgroundImage?: string | null;
+  /** Strength of the "blur" background, 0..1 (0.5 by default). */
+  backgroundBlur?: number;
+  /** Blur of the "image" background picture, 0..1 (0 = sharp). */
+  backgroundImageBlur?: number;
 }
 
 export interface Layout {
@@ -34,6 +38,24 @@ export interface Layout {
   background: string;
   /** Background library image id; covers the canvas when set. */
   backgroundImage?: string | null;
+  /** The free arrangement used by the "custom" kind (kept when switching away). */
+  custom?: CustomLayout | null;
+}
+
+/** Rectangle in normalized canvas units (x, w of the width; y, h of the height). */
+export interface NormRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Screen and camera each in a rectangle of the user's choosing; they may overlap. */
+export interface CustomLayout {
+  screen: NormRect;
+  camera: NormRect;
+  /** Draw the screen over the camera where they overlap (default: camera on top). */
+  screenOnTop: boolean;
 }
 
 export type CaptureTarget =
@@ -49,6 +71,8 @@ export interface StudioConfig {
   micEnabled: boolean;
   micId: string | null;
   micGain: number;
+  /** Remove steady background noise (fans, hum, hiss) from the microphone. */
+  noiseSuppression: boolean;
   systemAudio: boolean;
   width: number;
   height: number;
@@ -218,6 +242,16 @@ export interface FfmpegInfo {
   hasX264: boolean;
 }
 
+export type PermissionState = "granted" | "denied" | "restricted" | "notDetermined" | "unsupported";
+export type MediaKind = "camera" | "microphone";
+
+export interface Permissions {
+  /** macOS cannot tell "never asked" from "denied" for Screen Recording: only granted or denied. */
+  screen: PermissionState;
+  camera: PermissionState;
+  microphone: PermissionState;
+}
+
 export interface Environment {
   platform: "macos" | "windows" | "linux";
   ffmpeg: FfmpegInfo | null;
@@ -300,18 +334,53 @@ export interface FaceSettings {
   expressiveness: number;
   privacyShield: boolean;
   engine: TrackingEngine;
+  /** Background behind a whole character, for any avatar. */
+  backdrop: CharacterBackdrop;
 }
 
-export type AvatarStyle = "realistic" | "anime" | "cartoon";
+/** A picture behind the whole character; with none, the avatar's own backdrop shows. */
+export interface CharacterBackdrop {
+  image: string | null;
+  /** 0..1 */
+  blur: number;
+  /** 0..1 */
+  dim: number;
+}
+
+export type AvatarStyle = "realistic" | "anime" | "cartoon" | "chibi";
 export type Species = "human" | "cat" | "fox" | "bear" | "robot" | "alien";
 export type Build = "neutral" | "feminine" | "masculine";
 export type HairStyle = "short" | "buzz" | "bob" | "long" | "ponytail" | "bun" | "spiky" | "curly" | "twintails" | "bald";
 export type EyeStyle = "round" | "almond" | "sleepy" | "sparkle" | "cat";
 export type Glasses = "none" | "round" | "square" | "sunglasses";
-export type Headwear = "none" | "beanie" | "cap" | "headphones" | "bow" | "catEars" | "crown";
+export type Headwear = "none" | "beanie" | "cap" | "headphones" | "bow" | "catEars" | "crown" | "topi" | "dhakaTopi";
 export type FacialHair = "none" | "stubble" | "beard" | "mustache";
-export type Outfit = "tee" | "hoodie" | "suit" | "sweater" | "dress" | "jacket";
+export type Outfit = "tee" | "hoodie" | "suit" | "sweater" | "dress" | "jacket" | "daura";
+export type Scarf = "none" | "plaid" | "dhaka" | "solid";
 export type RestingFace = "neutral" | "smile" | "smirk" | "sleepy";
+
+/** Face proportions of a human avatar, each -1..1 (0 = the style's own). */
+export interface FaceShape {
+  width: number;
+  length: number;
+  jaw: number;
+  chin: number;
+  eyeSpacing: number;
+  eyeHeight: number;
+  browHeight: number;
+  noseLength: number;
+  mouthHeight: number;
+  mouthWidth: number;
+}
+
+/** An unsaved avatar built from the face in the live camera. */
+export interface FaceScan {
+  avatar: Avatar;
+  /** Camera frames it was built from. */
+  frames: number;
+  /** Things the scan could not tell, for the user to check. */
+  notes: string[];
+}
 
 export interface Avatar {
   id: string;
@@ -325,6 +394,8 @@ export interface Avatar {
   eyes: EyeStyle;
   eyeColor: string;
   eyeSize: number;
+  /** Face proportions (humans only). Missing in avatars from older versions. */
+  shape?: FaceShape;
   lipColor: string;
   resting: RestingFace;
   glasses: Glasses;
@@ -336,7 +407,15 @@ export interface Avatar {
   earrings: boolean;
   outfit: Outfit;
   outfitColor: string;
+  scarf: Scarf;
+  scarfColor: string;
   backdrop: string;
+  /** A picture from the background library shown behind the character instead of the color. */
+  backdropImage?: string | null;
+  /** Blur of the backdrop picture, 0..1. */
+  backdropBlur?: number;
+  /** Darkening of the backdrop picture, 0..1. */
+  backdropDim?: number;
 }
 
 export interface PresetAvatar extends Avatar {

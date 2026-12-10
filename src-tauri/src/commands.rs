@@ -75,6 +75,23 @@ pub async fn request_screen_permission() -> AppResult<bool> {
     blocking(|| Ok(crate::platform::request_screen_capture())).await
 }
 
+#[tauri::command]
+pub async fn get_permissions() -> AppResult<crate::platform::Permissions> {
+    Ok(crate::platform::permissions())
+}
+
+/// Shows the system prompt for camera or microphone access if the user was never asked.
+#[tauri::command]
+pub async fn request_media_permission(kind: crate::platform::MediaKind) -> AppResult<crate::platform::PermissionState> {
+    blocking(move || Ok(crate::platform::request_media_permission(kind))).await
+}
+
+/// macOS applies a newly granted Screen Recording permission only after a relaunch.
+#[tauri::command]
+pub fn relaunch_app(app: AppHandle) {
+    app.restart();
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceList {
@@ -233,7 +250,7 @@ pub async fn delete_segment(
     if relayout.is_busy(&session_id) {
         return Err(AppError::InvalidState("wait for the layout re-render to finish".into()));
     }
-    blocking(move || {
+    let m = blocking(move || {
         let (seg, m) = storage::update_manifest(&session_id, |m| {
             let s = m.segment(&segment_id)?;
             if s.status == SegmentStatus::Processing {
@@ -259,7 +276,10 @@ pub async fn delete_segment(
         let _ = app.emit("session://updated", m.clone());
         Ok(m)
     })
-    .await
+    .await?;
+    // The recording clock counts kept checkpoints: drop the deleted one from it.
+    engine.session_edited(&m);
+    Ok(m)
 }
 
 #[tauri::command]
@@ -471,6 +491,15 @@ pub async fn import_avatar(path: String) -> AppResult<Avatar> {
 #[tauri::command]
 pub async fn export_avatar(avatar: Avatar, path: String) -> AppResult<()> {
     blocking(move || avatar::export(&avatar, std::path::Path::new(&path))).await
+}
+
+/// Scan the face in the live camera for a few seconds and build a 3D avatar that looks like
+/// it. The avatar is not saved: the editor opens with it.
+#[tauri::command]
+pub async fn avatar_from_face(engine: Eng<'_>) -> AppResult<crate::face::likeness::FaceScan> {
+    let slot = engine.camera_frames().ok_or_else(|| AppError::msg("Turn on a camera first: the avatar is made from your face in it."))?;
+    let kind = engine.face().settings().engine;
+    blocking(move || crate::face::likeness::scan(&slot, kind)).await
 }
 
 /// A PNG portrait of an avatar (saved or not) as a data URL.

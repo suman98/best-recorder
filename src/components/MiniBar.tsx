@@ -26,6 +26,7 @@ import { applySocialPlacement, screenPresets, socialPlacementOf, type SocialPlac
 import { LayoutGlyph } from "./studio/panels/LayoutPanel";
 import { formatClock, formatShort, cx } from "../lib/format";
 import { useRecordingClock, useSegmentClock } from "./studio/useRecordingClock";
+import { CountdownRing } from "./CountdownOverlay";
 
 const transitional = new Set([
   "preparing",
@@ -40,6 +41,8 @@ export function MiniBar() {
   const state = useStudio((s) => s.recorder.state);
   const busy = useStudio((s) => s.busy);
   const record = useStudio((s) => s.record);
+  const countdown = useStudio((s) => s.countdown);
+  const cancelCountdown = useStudio((s) => s.cancelCountdown);
   const pause = useStudio((s) => s.pause);
   const resume = useStudio((s) => s.resume);
   const stop = useStudio((s) => s.stop);
@@ -122,7 +125,9 @@ export function MiniBar() {
                   ? "Paused"
                   : working
                     ? "Working…"
-                    : "Ready"}
+                    : countdown !== null
+                      ? "Starting…"
+                      : "Ready"}
               <span
                 className={cx(
                   "pointer-events-auto",
@@ -166,7 +171,7 @@ export function MiniBar() {
               <button
                 onClick={stop}
                 title="Finish and open the editor (⌘⇧R)"
-                className={cx(btn, "w-9 bg-fg text-bg hover:bg-white")}
+                className={cx(btn, "w-9 bg-fg text-bg hover:bg-fg/85")}
                 aria-label="Finish"
               >
                 <Square size={12} fill="currentColor" />
@@ -179,7 +184,7 @@ export function MiniBar() {
                 title="Resume a new checkpoint (⌘⇧P)"
                 className={cx(
                   btn,
-                  "gap-1.5 bg-rec px-3.5 text-[12.5px] font-semibold text-white hover:bg-[#ff5a4f]",
+                  "gap-1.5 bg-rec px-3.5 text-[12.5px] font-semibold text-white hover:bg-rec-hover",
                 )}
               >
                 <Play size={13} fill="currentColor" /> Resume
@@ -187,20 +192,33 @@ export function MiniBar() {
               <button
                 onClick={stop}
                 title="Finish and open the editor (⌘⇧R)"
-                className={cx(btn, "w-9 bg-fg text-bg hover:bg-white")}
+                className={cx(btn, "w-9 bg-fg text-bg hover:bg-fg/85")}
                 aria-label="Finish"
               >
                 <Square size={12} fill="currentColor" />
               </button>
             </>
+          ) : countdown !== null ? (
+            <button
+              onClick={cancelCountdown}
+              title="Cancel the countdown (Esc)"
+              aria-label={`Recording starts in ${countdown}. Cancel`}
+              className={cx(
+                btn,
+                "gap-2 border border-rec/45 bg-rec/10 pl-1 pr-4 text-[12.5px] font-semibold hover:bg-rec/20",
+              )}
+            >
+              <CountdownRing n={countdown} size={28} stroke={2.5} className="text-fg" />
+              Cancel
+            </button>
           ) : (
             <button
               onClick={record}
               disabled={isLive(state)}
-              title="Start recording (⌘⇧R)"
+              title="Start recording after a 3-second countdown (⌘⇧R)"
               className={cx(
                 btn,
-                "gap-2 bg-rec pl-2 pr-4 text-[12.5px] font-semibold text-white hover:bg-[#ff5a4f]",
+                "gap-2 bg-rec pl-2 pr-4 text-[12.5px] font-semibold text-white hover:bg-rec-hover",
               )}
             >
               <span className="flex h-5 w-5 items-center justify-center rounded-full border-2 border-white/90">
@@ -231,7 +249,7 @@ export function MiniBar() {
           >
             <GalleryHorizontalEnd size={15} />
             {checkpoints > 0 && (
-              <span className="tnum absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[9.5px] font-bold text-[#06101f]">
+              <span className="tnum absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[9.5px] font-bold text-on-accent">
                 {checkpoints}
               </span>
             )}
@@ -296,6 +314,7 @@ const socialOptions: { value: SocialPlacement; label: string }[] = [
   { value: "top", label: "Camera top" },
   { value: "bottom", label: "Camera bottom" },
   { value: "floating", label: "Floating" },
+  { value: "custom", label: "Custom" },
   { value: "none", label: "Screen only" },
 ];
 
@@ -307,26 +326,27 @@ function MiniLayoutPanel({ above }: { above: boolean }) {
   const hasCamera = useStudio((s) => !!s.config.cameraId);
   const setMode = useStudio((s) => s.setMode);
   const layout = useStudio((s) => s.layouts[s.config.mode]);
+  const aspect = useStudio((s) => s.config.width / Math.max(1, s.config.height));
   const setLayout = useStudio((s) => s.setLayout);
   const modeLocked = isLive(state) && state !== "paused";
 
   const presets: { id: string; label: string; layout: Layout; active: boolean; apply: () => void }[] =
     mode === "screen"
       ? screenPresets.map((p) => {
-          const l = p.apply(layout);
+          const l = p.apply(layout, aspect);
           const active =
             l.kind === layout.kind &&
             (l.kind !== "pip" || l.camera.shape === layout.camera.shape) &&
             (l.kind !== "split" || l.splitSide === layout.splitSide);
-          return { id: p.id, label: p.label, layout: l, active, apply: () => setLayout(p.apply, true) };
+          return { id: p.id, label: p.label, layout: l, active, apply: () => setLayout((cur) => p.apply(cur, aspect), true) };
         })
       : mode === "social"
         ? socialOptions.map((o) => ({
             id: o.value,
             label: o.label,
-            layout: applySocialPlacement(layout, o.value),
+            layout: applySocialPlacement(layout, o.value, aspect),
             active: socialPlacementOf(layout) === o.value,
-            apply: () => setLayout((l) => applySocialPlacement(l, o.value), true),
+            apply: () => setLayout((l) => applySocialPlacement(l, o.value, aspect), true),
           }))
         : [];
 
@@ -472,7 +492,7 @@ function CheckpointPanel({ above }: { above: boolean }) {
         <span
           className={cx(
             "truncate pl-2",
-            error ? "text-[#ff8a80]" : "text-faint",
+            error ? "text-rec-fg" : "text-faint",
           )}
           title={error ?? undefined}
         >
@@ -599,7 +619,7 @@ function MiniCheckpoint(props: {
                 autoFocus
                 onClick={props.onDelete}
                 disabled={props.deleting}
-                className="flex h-6 items-center gap-1 rounded-md bg-rec px-2 text-[11px] font-semibold text-white hover:bg-[#ff5a4f] disabled:opacity-60"
+                className="flex h-6 items-center gap-1 rounded-md bg-rec px-2 text-[11px] font-semibold text-white hover:bg-rec-hover disabled:opacity-60"
               >
                 {props.deleting ? (
                   <Loader2 size={11} className="animate-spin" />
@@ -625,7 +645,7 @@ function MiniCheckpoint(props: {
             active
               ? "text-rec"
               : seg.status === "failed"
-                ? "text-[#ff8a80]"
+                ? "text-rec-fg"
                 : seg.status === "processing"
                   ? "text-pause"
                   : "text-dim",

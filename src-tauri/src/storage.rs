@@ -1,7 +1,7 @@
 //! On-disk layout:
 //!
 //! ```text
-//! <Movies>/Mero Recorder/
+//! <Movies>/MyEasyRecorder/   (MyEasyRecorderDev/ for dev builds)
 //!   sessions/<session-id>/manifest.json
 //!   sessions/<session-id>/seg-001.mp4          final checkpoint (video + mixed audio)
 //!   sessions/<session-id>/seg-001.jpg          thumbnail
@@ -19,6 +19,18 @@ use std::path::{Path, PathBuf};
 /// Serializes all manifest read-modify-write cycles across threads.
 static MANIFEST_LOCK: Mutex<()> = Mutex::new(());
 
+/// Product name from the Tauri config: "MyEasyRecorder" for release bundles,
+/// "MyEasyRecorderDev" for dev builds. Set once at startup, before anything touches disk.
+static APP_NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+pub fn set_app_name(name: &str) {
+    let _ = APP_NAME.set(name.to_string());
+}
+
+pub fn app_name() -> &'static str {
+    APP_NAME.get().map(String::as_str).unwrap_or("MyEasyRecorder")
+}
+
 pub fn base_dir() -> PathBuf {
     if let Ok(p) = std::env::var("MERO_DATA_DIR") {
         return PathBuf::from(p);
@@ -26,7 +38,7 @@ pub fn base_dir() -> PathBuf {
     dirs::video_dir()
         .or_else(|| dirs::home_dir().map(|h| h.join("Movies")))
         .unwrap_or_else(std::env::temp_dir)
-        .join("Mero Recorder")
+        .join(sanitize(app_name()))
 }
 
 pub fn sessions_dir() -> PathBuf {

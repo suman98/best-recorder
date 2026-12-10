@@ -707,3 +707,82 @@ fn face_inner(engine: &Arc<Engine>, log: &dyn Fn(String)) -> Result<(), String> 
         Err("see lines above".into())
     }
 }
+
+/// Camera background effects on the real camera: records a few seconds of each mode
+/// (original, blur, remove, picture) and saves a still of each to the exports folder.
+/// Trigger with `camerabgtest.flag` in the data folder; the picture is the newest imported one
+/// (or `camerabgtest.jpg` in the data folder, imported first).
+pub fn camera_bg_check(engine: Arc<Engine>) {
+    let log = |m: String| log::info!("BGTEST {m}");
+    match camera_bg_inner(&engine, &log) {
+        Ok(()) => log("PASS".into()),
+        Err(e) => log(format!("FAIL {e}")),
+    }
+}
+
+fn camera_bg_inner(engine: &Arc<Engine>, log: &dyn Fn(String)) -> Result<(), String> {
+    let t = Instant::now();
+    while engine.ffmpeg().is_none() && t.elapsed() < Duration::from_secs(20) {
+        sleep(200);
+    }
+    let info = engine.ffmpeg().ok_or("ffmpeg missing")?;
+    sleep(4000);
+    let src = storage::base_dir().join("camerabgtest.jpg");
+    if src.exists() {
+        crate::backgrounds::import(&src).map_err(|e| e.to_string())?;
+    }
+    let pic = crate::backgrounds::list().into_iter().next().ok_or("no background picture imported")?;
+    let camera = crate::camera::list().unwrap_or_default().into_iter().next().ok_or("no camera")?;
+    log(format!("camera {:?} picture {pic} loads {}", camera.name, crate::backgrounds::load(&pic).is_some()));
+    let cfg = StudioConfig {
+        mode: RecordingMode::Camera,
+        screen: None,
+        camera_id: Some(camera.id.clone()),
+        mic_enabled: false,
+        system_audio: false,
+        editable_tracks: false,
+        width: 1280,
+        height: 720,
+        fps: 30,
+        ..Default::default()
+    };
+    engine.configure(cfg).map_err(|e| e.to_string())?;
+    engine.set_face(crate::face::FaceSettings::default());
+    let mut layout = Layout { kind: LayoutKind::CameraOnly, ..Default::default() };
+    engine.set_layout(layout.clone(), false);
+    sleep(2500);
+    let cases: Vec<(&str, CameraBackground, f32)> = vec![
+        ("none", CameraBackground::None, 0.0),
+        ("blur", CameraBackground::Blur, 0.0),
+        ("remove", CameraBackground::Remove, 0.0),
+        ("image", CameraBackground::Image, 0.0),
+        ("image-blur6", CameraBackground::Image, 0.06),
+    ];
+    engine.start().map_err(|e| e.to_string())?;
+    let t0 = Instant::now();
+    let mut marks = Vec::new();
+    for (name, bg, blur) in &cases {
+        let at = t0.elapsed().as_secs_f64();
+        layout.camera.background = *bg;
+        layout.camera.background_image = Some(pic.clone());
+        layout.camera.background_image_blur = *blur;
+        engine.set_layout(layout.clone(), false);
+        sleep(2500);
+        marks.push((name.to_string(), at + 2.0));
+    }
+    let st = engine.stop().map_err(|e| e.to_string())?;
+    if !wait_state(engine, RecorderState::Completed, 20) {
+        return Err("session did not complete".into());
+    }
+    let sid = st.session_id.ok_or("no session id")?;
+    let m = storage::read_session(&sid).map_err(|e| e.to_string())?;
+    let seg = m.segments.first().ok_or("no checkpoint")?;
+    let file = storage::session_dir(&sid).join(&seg.file);
+    for (name, at) in &marks {
+        let out = storage::exports_dir().join(format!("bgtest-{name}.png"));
+        let r = encoder::command(&info.ffmpeg).args(["-v", "error", "-y", "-ss", &format!("{at:.2}"), "-i"]).arg(&file).args(["-frames:v", "1"]).arg(&out).output();
+        log(format!("still {name} at {at:.1}s -> {} {}", out.display(), r.map(|o| o.status.success()).unwrap_or(false)));
+    }
+    let _ = storage::delete_session(&sid);
+    Ok(())
+}

@@ -22,8 +22,13 @@ pub struct FxProcessor {
     mask_full: Vec<u8>,
     small: Vec<u8>,
     blurred: Vec<u8>,
-    /// Replacement image scaled to the camera frame, keyed by (image address, frame size, flip).
-    replacement: Option<((usize, u32, u32, bool), Vec<u8>)>,
+    /// Replacement image scaled to the camera frame (and blurred), keyed by (image address,
+    /// frame size, flip, blur in hundredths).
+    replacement: Option<((usize, u32, u32, bool, u32), Vec<u8>)>,
+    /// Strength of the `Blur` background, 0..1.
+    blur: f32,
+    /// Blur of the `Image` background picture, 0..1.
+    image_blur: f32,
 }
 
 impl Default for FxProcessor {
@@ -34,7 +39,25 @@ impl Default for FxProcessor {
 
 impl FxProcessor {
     pub fn new() -> Self {
-        Self { seg: None, seg_failed: false, resizer: fr::Resizer::new(), mask_full: Vec::new(), small: Vec::new(), blurred: Vec::new(), replacement: None }
+        Self {
+            seg: None,
+            seg_failed: false,
+            resizer: fr::Resizer::new(),
+            mask_full: Vec::new(),
+            small: Vec::new(),
+            blurred: Vec::new(),
+            replacement: None,
+            blur: 0.5,
+            image_blur: 0.0,
+        }
+    }
+
+    /// How strongly the `Blur` background blurs, and how much the `Image` picture is
+    /// blurred (both 0..1).
+    pub fn set_blur(&mut self, blur: f32, image_blur: f32) {
+        let c = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+        self.blur = c(blur);
+        self.image_blur = c(image_blur);
     }
 
     /// Apply `mode` to a camera frame. Returns `None` when the effect is off, the platform
@@ -97,7 +120,11 @@ impl FxProcessor {
                 }
             }
             CameraBackground::Blur => {
-                self.blur(base)?;
+                let factor = 3.0 + 18.0 * self.blur;
+                let mut blurred = std::mem::take(&mut self.blurred);
+                let ok = blur_into(&mut self.resizer, &mut self.small, &base.data, w, h, factor, &mut blurred);
+                self.blurred = blurred;
+                ok?;
                 for ((px, b), m) in out.chunks_exact_mut(4).zip(self.blurred.chunks_exact(4)).zip(mask.iter()) {
                     let a = *m as u32;
                     let ia = 255 - a;
@@ -108,9 +135,18 @@ impl FxProcessor {
             }
             CameraBackground::Image => {
                 let img = image?;
-                let key = (img.data.as_ptr() as usize, w, h, mirror);
+                let blur = (self.image_blur * 100.0).round() as u32;
+                let key = (img.data.as_ptr() as usize, w, h, mirror, blur);
                 if self.replacement.as_ref().map(|(k, _)| *k) != Some(key) {
-                    self.replacement = crate::backgrounds::cover(&mut self.resizer, img, w, h, mirror).map(|b| (key, b));
+                    let mut bg = crate::backgrounds::cover(&mut self.resizer, img, w, h, mirror);
+                    if let Some(sharp) = bg.as_mut().filter(|_| blur > 0) {
+                        // 1% = barely soft, 100% = as strong as the strongest Blur background.
+                        let mut soft = Vec::new();
+                        if blur_into(&mut self.resizer, &mut self.small, sharp, w, h, 1.5 + 19.5 * self.image_blur, &mut soft).is_some() {
+                            *sharp = soft;
+                        }
+                    }
+                    self.replacement = bg.map(|b| (key, b));
                 }
                 let (_, bg) = self.replacement.as_ref()?;
                 for ((px, b), m) in out.chunks_exact_mut(4).zip(bg.chunks_exact(4)).zip(mask.iter()) {
@@ -128,27 +164,29 @@ impl FxProcessor {
         Some(f)
     }
 
-    /// Strong, cheap background blur: downscale ~12x, box-blur, upscale.
-    fn blur(&mut self, frame: &Frame) -> Option<()> {
-        let (w, h) = (frame.width, frame.height);
-        let (sw, sh) = ((w / 12).max(4), (h / 12).max(4));
-        self.small.resize((sw * sh * 4) as usize, 0);
-        {
-            let src = fr::images::ImageRef::new(w, h, &frame.data, fr::PixelType::U8x4).ok()?;
-            let mut dst = fr::images::Image::from_slice_u8(sw, sh, &mut self.small, fr::PixelType::U8x4).ok()?;
-            let opts = fr::ResizeOptions::new().resize_alg(fr::ResizeAlg::Convolution(fr::FilterType::Box)).use_alpha(false);
-            self.resizer.resize(&src, &mut dst, &opts).ok()?;
-        }
-        for _ in 0..2 {
-            box_blur(&mut self.small, sw as usize, sh as usize, 2);
-        }
-        self.blurred.resize((w * h * 4) as usize, 0);
-        let src = fr::images::ImageRef::new(sw, sh, &self.small, fr::PixelType::U8x4).ok()?;
-        let mut dst = fr::images::Image::from_slice_u8(w, h, &mut self.blurred, fr::PixelType::U8x4).ok()?;
-        let opts = fr::ResizeOptions::new().resize_alg(fr::ResizeAlg::Convolution(fr::FilterType::Bilinear)).use_alpha(false);
-        self.resizer.resize(&src, &mut dst, &opts).ok()?;
-        Some(())
+}
+
+/// Cheap strong blur of a `w`×`h` BGRA image into `out`: downscale by `factor`, box-blur,
+/// upscale. The blur radius grows with `factor` (12 is the classic background blur).
+fn blur_into(resizer: &mut fr::Resizer, small: &mut Vec<u8>, src: &[u8], w: u32, h: u32, factor: f32, out: &mut Vec<u8>) -> Option<()> {
+    let factor = factor.max(1.0);
+    let (sw, sh) = (((w as f32 / factor) as u32).max(4), ((h as f32 / factor) as u32).max(4));
+    small.resize((sw * sh * 4) as usize, 0);
+    {
+        let src = fr::images::ImageRef::new(w, h, src, fr::PixelType::U8x4).ok()?;
+        let mut dst = fr::images::Image::from_slice_u8(sw, sh, small, fr::PixelType::U8x4).ok()?;
+        let opts = fr::ResizeOptions::new().resize_alg(fr::ResizeAlg::Convolution(fr::FilterType::Box)).use_alpha(false);
+        resizer.resize(&src, &mut dst, &opts).ok()?;
     }
+    for _ in 0..2 {
+        box_blur(small, sw as usize, sh as usize, 2);
+    }
+    out.resize((w * h * 4) as usize, 0);
+    let src = fr::images::ImageRef::new(sw, sh, small, fr::PixelType::U8x4).ok()?;
+    let mut dst = fr::images::Image::from_slice_u8(w, h, out, fr::PixelType::U8x4).ok()?;
+    let opts = fr::ResizeOptions::new().resize_alg(fr::ResizeAlg::Convolution(fr::FilterType::Bilinear)).use_alpha(false);
+    resizer.resize(&src, &mut dst, &opts).ok()?;
+    Some(())
 }
 
 /// Separable box blur on a BGRA image (edges clamp).
@@ -290,6 +328,52 @@ mod segment {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The background picture must read the right way round in the final video whether or
+    /// not the camera is mirrored.
+    #[test]
+    fn background_picture_is_never_mirrored_in_the_output() {
+        use crate::compositor::{Background, CameraInput, Renderer};
+        let (w, h) = (64u32, 36u32);
+        // Picture: left half red, right half blue (BGRA).
+        let pic: Vec<u8> = (0..w * h).flat_map(|i| if i % w < w / 2 { [0u8, 0, 255, 255] } else { [255, 0, 0, 255] }).collect();
+        let pic = Frame::new(w, h, pic);
+        let cam = Frame::new(w, h, vec![128; (w * h * 4) as usize]);
+        let mask = vec![0u8; (w * h) as usize]; // all background
+        for mirror in [false, true] {
+            let mut fx = FxProcessor::new();
+            let out = fx.composite(&cam, &mask, CameraBackground::Image, Some(&pic), mirror).unwrap();
+            let layout = crate::compositor::Layout { kind: crate::compositor::layout::LayoutKind::CameraOnly, ..Default::default() };
+            let scene = crate::compositor::compute_scene(&layout, w, h, false, true);
+            let mut canvas = vec![0u8; (w * h * 4) as usize];
+            Renderer::new(true).render(&mut canvas, w, h, Background::Color([0, 0, 0, 255]), &scene, None, Some(CameraInput { frame: &out, mirror, border_color: [0; 4], alpha: false }));
+            let left = &canvas[(h / 2 * w * 4 + 8) as usize..][..4];
+            assert_eq!(left[2], 255, "mirror {mirror}: the picture's left side shows on the left ({left:?})");
+        }
+    }
+
+    #[test]
+    fn blur_strength_follows_the_setting() {
+        let (w, h) = (320u32, 180u32);
+        let stripes: Vec<u8> = (0..w * h).flat_map(|i| if (i % w) / 6 % 2 == 0 { [0u8, 0, 0, 255] } else { [255, 255, 255, 255] }).collect();
+        // Spread of brightness along the middle row, away from the edges.
+        let spread = |px: &[u8]| {
+            let v: Vec<i32> = px[(h / 2 * w * 4) as usize..((h / 2 + 1) * w * 4) as usize].chunks_exact(4).map(|p| p[1] as i32).skip(60).take(200).collect();
+            v.iter().max().unwrap() - v.iter().min().unwrap()
+        };
+        let (mut rs, mut small) = (fr::Resizer::new(), Vec::new());
+        let mut run = |factor: f32| {
+            let mut out = Vec::new();
+            blur_into(&mut rs, &mut small, &stripes, w, h, factor, &mut out).unwrap();
+            spread(&out)
+        };
+        let (light, strong) = (run(1.5), run(21.0));
+        assert!(light > strong, "more blur flattens more: {light} vs {strong}");
+        assert!(strong < 20, "{strong}");
+        let mut fx = FxProcessor::new();
+        fx.set_blur(7.0, f32::NAN);
+        assert_eq!((fx.blur, fx.image_blur), (1.0, 0.0));
+    }
 
     #[test]
     fn box_blur_flattens_impulse() {

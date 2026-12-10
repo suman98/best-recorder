@@ -1,6 +1,6 @@
 # Face tracking models
 
-These files let Mero Recorder track faces locally, on every platform, with no network access:
+These files let MyEasyRecorder track faces locally, on every platform, with no network access:
 
 | File | Model | Input → output |
 | --- | --- | --- |

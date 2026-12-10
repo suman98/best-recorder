@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Camera, FlipHorizontal, Monitor } from "lucide-react";
+import { Camera, FlipHorizontal, Monitor, RotateCcw } from "lucide-react";
 import { useStudio } from "../../../store/studio";
 import { backgroundSwatches, screenPresets } from "../../../lib/presets";
 import type { CameraBackground, Layout, RecordingMode } from "../../../lib/types";
@@ -7,6 +7,7 @@ import { Field, Section, Segmented, Slider, Switch } from "../../ui";
 import { cx } from "../../../lib/format";
 import { BackgroundImagePicker } from "./BackgroundImagePicker";
 import { isAvatarMode } from "../../../lib/face";
+import { deriveCustom } from "../../../lib/geometry";
 
 export function LayoutPanel() {
   const mode = useStudio((s) => s.config.mode);
@@ -14,7 +15,8 @@ export function LayoutPanel() {
   const setLayout = useStudio((s) => s.setLayout);
   // A whole avatar character is its own cut-out, so background effects work on every platform.
   const effects = useStudio((s) => !!s.env?.cameraEffectsSupported || (isAvatarMode(s.face.mode) && s.face.placement === "character"));
-  return <LayoutControls mode={mode} layout={layout} setLayout={setLayout} effectsSupported={effects} live />;
+  const aspect = useStudio((s) => s.config.width / Math.max(1, s.config.height));
+  return <LayoutControls mode={mode} layout={layout} setLayout={setLayout} effectsSupported={effects} aspect={aspect} live />;
 }
 
 export type SetLayout = (patch: Partial<Layout> | ((l: Layout) => Layout), animate?: boolean) => void;
@@ -25,17 +27,21 @@ export function LayoutControls({
   layout,
   setLayout,
   effectsSupported,
+  aspect,
   live = false,
 }: {
   mode: RecordingMode;
   layout: Layout;
   setLayout: SetLayout;
   effectsSupported: boolean;
+  /** Canvas width / height. */
+  aspect: number;
   live?: boolean;
 }) {
   const cam = layout.camera;
   const setCam = (patch: Partial<Layout["camera"]>, animate = false) => setLayout((l) => ({ ...l, camera: { ...l.camera, ...patch } }), animate);
   const pip = layout.kind === "pip";
+  const custom = layout.kind === "custom";
 
   return (
     <>
@@ -43,7 +49,7 @@ export function LayoutControls({
         <Section title="Layout">
           <div className="grid grid-cols-3 gap-1.5">
             {screenPresets.map((p) => {
-              const applied = p.apply(layout);
+              const applied = p.apply(layout, aspect);
               const active =
                 applied.kind === layout.kind &&
                 (applied.kind !== "pip" || applied.camera.shape === layout.camera.shape) &&
@@ -52,7 +58,7 @@ export function LayoutControls({
                 <button
                   key={p.id}
                   aria-pressed={active}
-                  onClick={() => setLayout(p.apply, true)}
+                  onClick={() => setLayout((l) => p.apply(l, aspect), true)}
                   className={cx(
                     "flex flex-col items-center gap-1.5 rounded-lg border px-1 pb-2 pt-2.5 text-[12px] transition-colors",
                     active ? "border-accent bg-accent/10 font-medium text-fg" : "border-line bg-raised text-dim hover:border-line-strong hover:text-fg",
@@ -68,9 +74,11 @@ export function LayoutControls({
         </Section>
       )}
 
+      {custom && mode !== "camera" && <ArrangeSection layout={layout} setLayout={setLayout} aspect={aspect} live={live} />}
+
       {mode !== "camera" && (
         <Section title="Camera frame">
-          {pip && (
+          {(pip || custom) && (
             <>
               <Field label="Shape">
                 <Segmented
@@ -83,11 +91,14 @@ export function LayoutControls({
                   ]}
                 />
               </Field>
-              <Field label="Size" hint={`${Math.round(cam.size * 100)}%`}>
-                <Slider value={cam.size} min={0.1} max={0.8} onChange={(size) => setCam({ size })} />
-              </Field>
+              {pip && (
+                <Field label="Size" hint={`${Math.round(cam.size * 100)}%`}>
+                  <Slider value={cam.size} min={0.1} max={0.8} onChange={(size) => setCam({ size })} />
+                </Field>
+              )}
               {cam.shape === "rect" && (
                 <>
+                  {pip && (
                   <Field label="Aspect">
                     <Segmented
                       size="sm"
@@ -100,14 +111,17 @@ export function LayoutControls({
                       ]}
                     />
                   </Field>
+                  )}
                   <Field label="Rounded corners" hint={`${Math.round(cam.cornerRadius * 200)}%`}>
                     <Slider value={cam.cornerRadius} min={0} max={0.5} onChange={(cornerRadius) => setCam({ cornerRadius })} />
                   </Field>
                 </>
               )}
-              <Field label="Position">
-                <AlignGrid x={cam.x} y={cam.y} onPick={(x, y) => setCam({ x, y }, true)} />
-              </Field>
+              {pip && (
+                <Field label="Position">
+                  <AlignGrid x={cam.x} y={cam.y} onPick={(x, y) => setCam({ x, y }, true)} />
+                </Field>
+              )}
               <Field label="Border" hint={cam.borderWidth === 0 ? "None" : `${(cam.borderWidth * 1000).toFixed(0)}`}>
                 <div className="flex items-center gap-2">
                   <div className="flex-1">
@@ -139,9 +153,11 @@ export function LayoutControls({
             <Switch icon={<FlipHorizontal size={14} />} label="Mirror camera" description="Flip horizontally, like looking in a mirror." checked={cam.mirror} onChange={(mirror) => setCam({ mirror })} />
           </>
         )}
-        <Field label="Margin" hint={`${Math.round(layout.padding * 100)}%`}>
-          <Slider value={layout.padding} min={0} max={0.12} step={0.005} onChange={(padding) => setLayout({ padding }, false)} />
-        </Field>
+        {!custom && (
+          <Field label="Margin" hint={`${Math.round(layout.padding * 100)}%`}>
+            <Slider value={layout.padding} min={0} max={0.12} step={0.005} onChange={(padding) => setLayout({ padding }, false)} />
+          </Field>
+        )}
         {layout.kind === "split" && (
           <Field label="Spacing" hint={`${Math.round(layout.gap * 100)}%`}>
             <Slider value={layout.gap} min={0} max={0.08} step={0.005} onChange={(gap) => setLayout({ gap }, false)} />
@@ -156,7 +172,46 @@ export function LayoutControls({
   );
 }
 
-function CameraBackgroundField({
+/** Custom layout: which element is in front, and a way back to a tidy start. */
+function ArrangeSection({ layout, setLayout, aspect, live }: { layout: Layout; setLayout: SetLayout; aspect: number; live: boolean }) {
+  const c = layout.custom ?? deriveCustom(layout, aspect);
+  const setCustom = (patch: Partial<NonNullable<Layout["custom"]>>, animate: boolean) => setLayout((l) => ({ ...l, custom: { ...(l.custom ?? deriveCustom(l, aspect)), ...patch } }), animate);
+  return (
+    <Section
+      title="Arrangement"
+      action={
+        <button
+          type="button"
+          className="flex items-center gap-1 text-[11.5px] text-dim hover:text-fg"
+          title="Screen full size, camera bubble in the corner"
+          onClick={() => setCustom(deriveCustom({ ...layout, kind: "pip", padding: 0 }, aspect), true)}
+        >
+          <RotateCcw size={11} /> Reset
+        </button>
+      }
+    >
+      <Field label="In front">
+        <Segmented
+          size="sm"
+          value={c.screenOnTop ? "screen" : "camera"}
+          onChange={(v) => setCustom({ screenOnTop: v === "screen" }, false)}
+          options={[
+            { value: "camera", label: "Camera" },
+            { value: "screen", label: "Screen" },
+          ]}
+        />
+      </Field>
+      <p className="text-[11.5px] leading-snug text-faint">
+        {live
+          ? "Drag the screen and camera in the preview to move them, and drag their edges or corners to resize. They can overlap. Hold Shift to resize freely, Alt to turn off snapping."
+          : "Drag the screen and camera in the preview to move and resize them. They can overlap."}
+      </p>
+    </Section>
+  );
+}
+
+/** Background behind you in the camera (person segmentation), shared with the Face panel. */
+export function CameraBackgroundField({
   cam,
   supported,
   setCam,
@@ -182,6 +237,11 @@ function CameraBackgroundField({
           ]}
         />
       </Field>
+      {supported && value === "blur" && (
+        <Field label="Blur strength" hint={`${Math.round((cam.backgroundBlur ?? 0.5) * 100)}%`}>
+          <Slider value={cam.backgroundBlur ?? 0.5} min={0} max={1} onChange={(backgroundBlur) => setCam({ backgroundBlur })} />
+        </Field>
+      )}
       {supported && value === "image" && (
         <>
           <BackgroundImagePicker
@@ -190,7 +250,13 @@ function CameraBackgroundField({
             onChange={(backgroundImage) => setCam({ backgroundImage })}
             onRemoved={(id) => cam.backgroundImage === id && setCam({ backgroundImage: null })}
           />
-          {!cam.backgroundImage && <p className="text-[11.5px] leading-snug text-faint">Add or pick a picture. Until then your real background shows.</p>}
+          {cam.backgroundImage ? (
+            <Field label="Picture blur" hint={(cam.backgroundImageBlur ?? 0) > 0 ? `${Math.round((cam.backgroundImageBlur ?? 0) * 100)}%` : "Off"}>
+              <Slider value={cam.backgroundImageBlur ?? 0} min={0} max={1} onChange={(backgroundImageBlur) => setCam({ backgroundImageBlur })} />
+            </Field>
+          ) : (
+            <p className="text-[11.5px] leading-snug text-faint">Add or pick a picture or GIF. Until then your real background shows.</p>
+          )}
         </>
       )}
     </div>
@@ -240,7 +306,7 @@ function CanvasBackgroundField({ layout, setLayout }: { layout: Layout; setLayou
               onRemoved={(id) => layout.backgroundImage === id && setLayout({ backgroundImage: null }, false)}
             />
             <p className="text-[11.5px] leading-snug text-faint">
-              {layout.backgroundImage ? "It shows around your screen and camera. Raise Margin to see more of it." : "Add or pick a picture. The color shows until you do."}
+              {layout.backgroundImage ? "It shows around your screen and camera. Raise Margin to see more of it." : "Add or pick a picture or GIF. The color shows until you do."}
             </p>
           </>
         )}
@@ -281,8 +347,8 @@ function AlignGrid({ x, y, onPick }: { x: number; y: number; onPick: (x: number,
 
 /** Tiny schematic of a layout for the preset buttons. */
 export function LayoutGlyph({ layout, w = 52, h = 30 }: { layout: Layout; w?: number; h?: number }) {
-  const screen = "#4c5568";
-  const camera = "#c9ced8";
+  const screen = "var(--color-glyph-screen)";
+  const camera = "var(--color-glyph-camera)";
   const parts: React.ReactNode[] = [];
   if (layout.kind === "screenOnly") parts.push(<rect key="s" x={2} y={2} width={w - 4} height={h - 4} rx={2} fill={screen} />);
   if (layout.kind === "cameraOnly") parts.push(<rect key="c" x={2} y={2} width={w - 4} height={h - 4} rx={2} fill={camera} />);
@@ -290,6 +356,21 @@ export function LayoutGlyph({ layout, w = 52, h = 30 }: { layout: Layout; w?: nu
     parts.push(<rect key="s" x={2} y={2} width={w - 4} height={h - 4} rx={2} fill={screen} />);
     if (layout.camera.shape === "circle") parts.push(<circle key="c" cx={w - 10} cy={h - 9} r={6} fill={camera} />);
     else parts.push(<rect key="c" x={w - 20} y={h - 14} width={16} height={10} rx={1.5} fill={camera} />);
+  }
+  if (layout.kind === "custom") {
+    const c = layout.custom;
+    const box = (r: { x: number; y: number; w: number; h: number } | undefined, fallback: [number, number, number, number]) =>
+      r ? ([2 + r.x * (w - 4), 2 + r.y * (h - 4), r.w * (w - 4), r.h * (h - 4)] as const) : fallback;
+    const [sx, sy, sw, sh] = box(c?.screen, [2, 2, w * 0.62, h * 0.62]);
+    const [cx_, cy_, cw_, ch_] = box(c?.camera, [w * 0.45, h * 0.38, w * 0.48, h * 0.52]);
+    const s = <rect key="s" x={sx} y={sy} width={sw} height={sh} rx={2} fill={screen} stroke="var(--color-glyph-edge)" strokeWidth={0.75} />;
+    const cam =
+      layout.camera.shape === "circle" ? (
+        <circle key="c" cx={cx_ + cw_ / 2} cy={cy_ + ch_ / 2} r={Math.max(2, Math.min(cw_, ch_) / 2)} fill={camera} stroke="var(--color-glyph-edge)" strokeWidth={0.75} />
+      ) : (
+        <rect key="c" x={cx_} y={cy_} width={cw_} height={ch_} rx={1.5} fill={camera} stroke="var(--color-glyph-edge)" strokeWidth={0.75} />
+      );
+    parts.push(...(c?.screenOnTop ? [cam, s] : [s, cam]));
   }
   if (layout.kind === "split") {
     const r = 0.34;

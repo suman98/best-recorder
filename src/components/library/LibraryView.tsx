@@ -89,7 +89,7 @@ export function LibraryView() {
                       <Film size={20} />
                     </div>
                   )}
-                  <span className="tnum absolute bottom-2 right-2 rounded-md bg-black/75 px-1.5 py-0.5 font-mono text-[11.5px]">{formatShort(total)}</span>
+                  <span className="tnum absolute bottom-2 right-2 rounded-md bg-black/75 px-1.5 py-0.5 font-mono text-[11.5px] text-white">{formatShort(total)}</span>
                   {live && <span className="absolute left-2 top-2 rounded-md bg-rec px-2 py-0.5 text-[11px] font-semibold text-white">Recording</span>}
                 </button>
                 <div className="flex items-start gap-2 p-3">
@@ -100,7 +100,7 @@ export function LibraryView() {
                       <div>{formatDate(m.createdAt)}</div>
                       <div>
                         {ready.length} checkpoint{ready.length === 1 ? "" : "s"} · {m.canvas.width}×{m.canvas.height}
-                        {failed > 0 && <span className="text-[#ff8a80]"> · {failed} failed</span>}
+                        {failed > 0 && <span className="text-rec-fg"> · {failed} failed</span>}
                       </div>
                     </div>
                   </div>

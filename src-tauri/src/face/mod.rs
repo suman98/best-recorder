@@ -18,6 +18,7 @@ pub mod avatar;
 pub mod detection;
 pub mod effects;
 pub mod expression;
+pub mod likeness;
 pub mod pipeline;
 #[cfg(test)]
 mod preview_tests;
@@ -154,6 +155,32 @@ pub struct FaceSettings {
     /// falls behind, the avatar stays (idle) instead of falling back to the webcam picture.
     pub privacy_shield: bool,
     pub engine: TrackingEngine,
+    /// Background behind a whole character, for any avatar (overrides its own backdrop).
+    pub backdrop: CharacterBackdrop,
+}
+
+/// A picture behind the whole character, chosen in the Face panel. With no picture the
+/// avatar's own backdrop shows.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CharacterBackdrop {
+    /// Id of a picture in the background library.
+    pub image: Option<String>,
+    /// 0..1.
+    pub blur: f32,
+    /// 0..1.
+    pub dim: f32,
+}
+
+impl CharacterBackdrop {
+    /// Put this backdrop on `a` (when a picture is set).
+    pub fn apply(&self, a: &mut avatar::Avatar) {
+        if let Some(id) = &self.image {
+            a.backdrop_image = Some(id.clone());
+            a.backdrop_blur = self.blur;
+            a.backdrop_dim = self.dim;
+        }
+    }
 }
 
 impl Default for FaceSettings {
@@ -168,6 +195,7 @@ impl Default for FaceSettings {
             expressiveness: 1.0,
             privacy_shield: false,
             engine: TrackingEngine::Auto,
+            backdrop: CharacterBackdrop::default(),
         }
     }
 }
@@ -178,6 +206,12 @@ impl FaceSettings {
         self.cartoon_strength = c(self.cartoon_strength);
         self.smoothing = c(self.smoothing);
         self.expressiveness = if self.expressiveness.is_finite() { self.expressiveness.clamp(0.3, 2.0) } else { 1.0 };
+        let b = &mut self.backdrop;
+        if b.image.as_deref().is_some_and(|id| !crate::backgrounds::valid_id(id)) {
+            b.image = None;
+        }
+        b.blur = c(b.blur);
+        b.dim = c(b.dim);
         let e = &mut self.effects;
         e.anime_eyes = c(e.anime_eyes);
         e.cartoon_shading = c(e.cartoon_shading);
@@ -357,6 +391,21 @@ pub fn parse_rgb(hex: &str) -> [u8; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn character_backdrop_overrides_the_avatar() {
+        let mut a = avatar::Avatar::default();
+        CharacterBackdrop::default().apply(&mut a);
+        assert_eq!(a.backdrop_image, None, "no picture: the avatar's own backdrop");
+        let b = CharacterBackdrop { image: Some("bg-0123456789abcdef.jpg".into()), blur: 0.4, dim: 0.2 };
+        b.apply(&mut a);
+        assert_eq!((a.backdrop_image.as_deref(), a.backdrop_blur, a.backdrop_dim), (Some("bg-0123456789abcdef.jpg"), 0.4, 0.2));
+        let s = FaceSettings { backdrop: CharacterBackdrop { image: Some("../x.jpg".into()), blur: 9.0, dim: -1.0 }, ..Default::default() }.sanitized();
+        assert_eq!(s.backdrop, CharacterBackdrop { image: None, blur: 1.0, dim: 0.0 });
+        // Settings saved before this existed load without a picture.
+        let old: FaceSettings = serde_json::from_str(r#"{"mode":"anime"}"#).unwrap();
+        assert_eq!(old.backdrop, CharacterBackdrop::default());
+    }
 
     #[test]
     fn settings_activity() {

@@ -87,14 +87,19 @@ impl Renderer {
         }
         let m = cw.min(ch) as f32;
 
-        if let Some(s) = screen {
-            if scene.screen.opacity > 0.01 {
-                self.draw_screen(canvas, cw, ch, m, &scene.screen, &s);
+        let screen = screen.filter(|_| scene.screen.opacity > 0.01);
+        let camera = camera.filter(|_| scene.camera.opacity > 0.01);
+        if !scene.screen_on_top {
+            if let Some(s) = &screen {
+                self.draw_screen(canvas, cw, ch, m, &scene.screen, s);
             }
         }
-        if let Some(c) = camera {
-            if scene.camera.opacity > 0.01 {
-                self.draw_camera(canvas, cw, ch, m, &scene.camera, &c);
+        if let Some(c) = &camera {
+            self.draw_camera(canvas, cw, ch, m, &scene.camera, c);
+        }
+        if scene.screen_on_top {
+            if let Some(s) = &screen {
+                self.draw_screen(canvas, cw, ch, m, &scene.screen, s);
             }
         }
     }
@@ -243,6 +248,10 @@ pub fn draw_laser(canvas: &mut [u8], cw: u32, ch: u32, scene: &Scene, crop: (f64
         let sy = crop.1 + d.v as f64 * crop.3;
         let x = p.offset.0 + (sx - p.origin.0) * p.scale;
         let y = p.offset.1 + (sy - p.origin.1) * p.scale;
+        // A camera drawn over the screen hides the dots under it.
+        if !scene.screen_on_top && scene.camera.opacity > 0.5 && scene.camera.rect.contains(x as f32 / cw as f32, y as f32 / ch as f32) {
+            continue;
+        }
         let r = head * d.size as f64;
         // Only the head glows; trail stamps are soft cores so the stroke stays slim.
         let glow = if d.size >= 0.99 { r * 2.6 } else { 0.0 };
@@ -485,6 +494,35 @@ mod tests {
         // the circle's bounding-box corner stays screen-colored
         let (x0, y0) = ((cr.x * cw as f32) as u32 + 1, (cr.y * ch as f32) as u32 + 1);
         assert_eq!(px(&canvas, cw, x0, y0), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn custom_layout_draw_order() {
+        let (cw, ch) = (640u32, 360u32);
+        let screen = solid(1280, 720, [255, 0, 0, 255]);
+        let cam = solid(320, 240, [0, 255, 0, 255]);
+        let custom = CustomLayout { screen: RectF::new(0.0, 0.0, 0.6, 0.6), camera: RectF::new(0.4, 0.4, 0.5, 0.5), screen_on_top: false };
+        let base = Layout { kind: LayoutKind::Custom, camera: CameraStyle { shape: CameraShape::Rect, corner_radius: 0.0, border_width: 0.0, ..Default::default() }, ..Default::default() };
+        // A point in the overlap, and one in each element only.
+        let (overlap, screen_only, cam_only) = ((320, 198), (60, 60), (520, 300));
+        for on_top in [false, true] {
+            let layout = Layout { custom: Some(CustomLayout { screen_on_top: on_top, ..custom }), ..base.clone() };
+            let scene = compute_scene(&layout, cw, ch, true, true);
+            let mut canvas = vec![0u8; (cw * ch * 4) as usize];
+            Renderer::new(true).render(
+                &mut canvas,
+                cw,
+                ch,
+                Background::Color([0, 0, 0, 255]),
+                &scene,
+                Some(ScreenInput { frame: &screen, crop: (0.0, 0.0, 1280.0, 720.0), fit: ScreenFit::Fill }),
+                Some(CameraInput { frame: &cam, mirror: false, border_color: [255, 255, 255, 255], alpha: false }),
+            );
+            assert_eq!(px(&canvas, cw, screen_only.0, screen_only.1), [255, 0, 0, 255]);
+            assert_eq!(px(&canvas, cw, cam_only.0, cam_only.1), [0, 255, 0, 255]);
+            let want = if on_top { [255, 0, 0, 255] } else { [0, 255, 0, 255] };
+            assert_eq!(px(&canvas, cw, overlap.0, overlap.1), want, "screen on top: {on_top}");
+        }
     }
 
     #[test]

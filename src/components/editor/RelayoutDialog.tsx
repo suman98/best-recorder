@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { api, errorText } from "../../lib/api";
 import { applySocialPlacement, socialPlacementOf, type SocialPlacement } from "../../lib/presets";
@@ -7,6 +7,7 @@ import { formatShort } from "../../lib/format";
 import { Button, Field, Section, Segmented, Slider } from "../ui";
 import { LayoutControls, type SetLayout } from "../studio/panels/LayoutPanel";
 import { segmentAspect, segmentMode } from "../../lib/session";
+import { CustomArranger } from "../studio/CustomArranger";
 
 /**
  * Re-render one checkpoint with a new layout from its source tracks. The preview is a real
@@ -31,6 +32,17 @@ export function RelayoutDialog({
   const [preview, setPreview] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [applying, setApplying] = useState(false);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const [stage, setStage] = useState({ w: 0, h: 0 });
+
+  // The preview's size on screen, for arranging a custom layout over it.
+  useLayoutEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setStage({ w: el.clientWidth, h: el.clientHeight }));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [layout !== null]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -87,9 +99,12 @@ export function RelayoutDialog({
             </button>
           </div>
           <div className="relative flex min-h-0 flex-1 items-center justify-center bg-bg p-6">
-            <div className="relative max-h-full max-w-full overflow-hidden rounded-md bg-black shadow-xl" style={{ aspectRatio: `${aspect}`, height: aspect < 1 ? "100%" : undefined, width: aspect >= 1 ? "100%" : undefined }}>
+            <div ref={stageRef} className="relative max-h-full max-w-full overflow-hidden rounded-md bg-black shadow-xl" style={{ aspectRatio: `${aspect}`, height: aspect < 1 ? "100%" : undefined, width: aspect >= 1 ? "100%" : undefined }}>
               {preview && <img src={preview} className="h-full w-full object-contain" draggable={false} />}
-              {loading && <div className="absolute right-2 top-2 rounded bg-black/60 px-1.5 py-0.5 text-[10px] text-dim">Rendering…</div>}
+              {layout.kind === "custom" && stage.w > 0 && (
+                <CustomArranger layout={layout} setLayout={setLayout} boxW={stage.w} boxH={stage.h} showScreen={layout.screenVisible} showCamera={layout.cameraVisible} />
+              )}
+              {loading && <div className="pointer-events-none absolute right-2 top-2 rounded bg-black/60 px-1.5 py-0.5 text-[10px] text-white/80">Rendering…</div>}
             </div>
           </div>
           <div className="shrink-0 border-t border-line px-4 py-3">
@@ -100,8 +115,8 @@ export function RelayoutDialog({
         </div>
         <aside className="flex w-[300px] shrink-0 flex-col border-l border-line">
           <div className="min-h-0 flex-1 space-y-0 overflow-y-auto">
-            {mode === "social" && <SocialPlacementPicker layout={layout} setLayout={setLayout} />}
-            <LayoutControls mode={mode} layout={layout} setLayout={setLayout} effectsSupported={effectsSupported} />
+            {mode === "social" && <SocialPlacementPicker layout={layout} setLayout={setLayout} aspect={aspect} />}
+            <LayoutControls mode={mode} layout={layout} setLayout={setLayout} effectsSupported={effectsSupported} aspect={aspect} />
           </div>
           <div className="space-y-2 border-t border-line p-3">
             <p className="text-[11px] leading-snug text-faint">
@@ -122,17 +137,18 @@ export function RelayoutDialog({
   );
 }
 
-function SocialPlacementPicker({ layout, setLayout }: { layout: Layout; setLayout: SetLayout }) {
+function SocialPlacementPicker({ layout, setLayout, aspect }: { layout: Layout; setLayout: SetLayout; aspect: number }) {
   return (
     <Section title="Camera placement">
       <Segmented<SocialPlacement>
         size="sm"
         value={socialPlacementOf(layout)}
-        onChange={(p) => setLayout((l) => applySocialPlacement(l, p))}
+        onChange={(p) => setLayout((l) => applySocialPlacement(l, p, aspect))}
         options={[
           { value: "top", label: "Top" },
           { value: "bottom", label: "Bottom" },
-          { value: "floating", label: "Floating" },
+          { value: "floating", label: "Float" },
+          { value: "custom", label: "Custom" },
           { value: "none", label: "Off" },
         ]}
       />

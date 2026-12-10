@@ -3,10 +3,14 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   Avatar,
   AvatarLibrary,
+  FaceScan,
   Environment,
   FaceSettings,
   FaceStatus,
   ExportOptions,
+  MediaKind,
+  Permissions,
+  PermissionState,
   ExportProgress,
   Layout,
   Meters,
@@ -23,6 +27,10 @@ import type {
 export const api = {
   environment: () => invoke<Environment>("get_environment"),
   requestScreenPermission: () => invoke<boolean>("request_screen_permission"),
+  permissions: () => invoke<Permissions>("get_permissions"),
+  /** Shows the system prompt if the user was never asked; returns the resulting state. */
+  requestMediaPermission: (kind: MediaKind) => invoke<PermissionState>("request_media_permission", { kind }),
+  relaunch: () => invoke<void>("relaunch_app"),
   listSources: () => invoke<SourceList>("list_sources"),
   configure: (config: StudioConfig) => invoke<SourcesStatus>("configure", { config }),
   sourcesStatus: () => invoke<SourcesStatus>("sources_status"),
@@ -65,6 +73,8 @@ export const api = {
   importAvatar: (path: string) => invoke<Avatar>("import_avatar", { path }),
   exportAvatar: (avatar: Avatar, path: string) => invoke<void>("export_avatar", { avatar, path }),
   renderAvatar: (avatar: Avatar, size: number, yaw?: number) => invoke<string>("render_avatar", { avatar, size, yaw }),
+  /** Watch the live camera for a few seconds and build an avatar that looks like the face in it. */
+  avatarFromFace: () => invoke<FaceScan>("avatar_from_face"),
 };
 
 export const events = {

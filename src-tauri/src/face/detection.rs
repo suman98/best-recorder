@@ -475,11 +475,16 @@ pub fn find_pupil(frame: &Frame, eye: &[Vec2]) -> Option<Vec2> {
         return None;
     }
     let stride = frame.width as usize * 4;
+    // Search inside the eye opening pulled in from the lids and corners: the lash line and
+    // the corner shadows are as dark as the iris and move with every blink, dragging the
+    // centroid around while the eye itself holds still.
+    let c = centroid(eye);
+    let inner: Vec<Vec2> = eye.iter().map(|p| Vec2::new(c.x + (p.x - c.x) * 0.85, c.y + (p.y - c.y) * 0.7)).collect();
     let mut samples: Vec<(f32, f32, f32)> = Vec::with_capacity(((x1 - x0) * (y1 - y0)) as usize);
     for y in y0..=y1 {
         for x in x0..=x1 {
             let pt = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
-            if !point_in_polygon(pt, eye) {
+            if !point_in_polygon(pt, &inner) {
                 continue;
             }
             let i = y as usize * stride + x as usize * 4;

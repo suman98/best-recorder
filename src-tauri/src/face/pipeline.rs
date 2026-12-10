@@ -369,7 +369,8 @@ impl FacePipeline {
                 showing = Showing::Fallback;
                 (Shown::Raw, None)
             } else {
-                let a = self.avatar_for(s);
+                let mut a = self.avatar_for(s);
+                s.backdrop.apply(&mut a);
                 let face_place = s.placement == AvatarPlacement::Face && face_usable.as_ref().is_some_and(|f| f.lost_for <= HOLD);
                 let placement = if face_place { AvatarPlacement::Face } else { AvatarPlacement::Character };
                 let (pose, expr, idle) = self.avatar_pose(&a, face_usable.as_ref(), placement, w, h, s, time);

@@ -31,6 +31,8 @@ pub enum AvatarStyle {
     Anime,
     /// Flat colors, bold outlines.
     Cartoon,
+    /// Soft 3D toy look: round face, big glossy eyes, button nose.
+    Chibi,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -105,6 +107,10 @@ pub enum Headwear {
     Bow,
     CatEars,
     Crown,
+    /// Nepali Bhadgaule topi: a plain brimless cap.
+    Topi,
+    /// Nepali Dhaka topi: the brimless cap in patterned Dhaka cloth.
+    DhakaTopi,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -127,6 +133,21 @@ pub enum Outfit {
     Sweater,
     Dress,
     Jacket,
+    /// Nepali daura: band collar, front closure with ties.
+    Daura,
+}
+
+/// A scarf over the shoulders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Scarf {
+    #[default]
+    None,
+    /// Checked cloth.
+    Plaid,
+    /// Woven Dhaka pattern.
+    Dhaka,
+    Solid,
 }
 
 /// The face the avatar wears when yours is relaxed.
@@ -138,6 +159,44 @@ pub enum RestingFace {
     Smile,
     Smirk,
     Sleepy,
+}
+
+/// Face proportions of a human avatar, each -1..1 (0 = the style's own proportions). Set by
+/// "Create from my face" and the editor's Face shape sliders.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FaceShape {
+    /// Narrow (-) to wide (+) head.
+    pub width: f32,
+    /// Short (-) to long (+) lower face.
+    pub length: f32,
+    /// Tapered (-) to square (+) jaw.
+    pub jaw: f32,
+    /// Pointed (-) to broad (+) chin.
+    pub chin: f32,
+    pub eye_spacing: f32,
+    /// Eyes higher (-) or lower (+) on the face.
+    pub eye_height: f32,
+    /// Brows closer to (-) or farther from (+) the eyes.
+    pub brow_height: f32,
+    /// Short (-) to long (+) nose.
+    pub nose_length: f32,
+    /// Mouth higher (-) or lower (+).
+    pub mouth_height: f32,
+    pub mouth_width: f32,
+}
+
+impl FaceShape {
+    fn fields(&mut self) -> [&mut f32; 10] {
+        [&mut self.width, &mut self.length, &mut self.jaw, &mut self.chin, &mut self.eye_spacing, &mut self.eye_height, &mut self.brow_height, &mut self.nose_length, &mut self.mouth_height, &mut self.mouth_width]
+    }
+
+    pub fn sanitized(mut self) -> Self {
+        for v in self.fields() {
+            *v = if v.is_finite() { v.clamp(-1.0, 1.0) } else { 0.0 };
+        }
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -156,6 +215,8 @@ pub struct Avatar {
     pub eye_color: String,
     /// Eye scale (0.7..1.5).
     pub eye_size: f32,
+    /// Face proportions (humans only).
+    pub shape: FaceShape,
     pub lip_color: String,
     pub resting: RestingFace,
     pub glasses: Glasses,
@@ -167,8 +228,18 @@ pub struct Avatar {
     pub earrings: bool,
     pub outfit: Outfit,
     pub outfit_color: String,
+    pub scarf: Scarf,
+    pub scarf_color: String,
     /// Backdrop behind the character in Character placement.
     pub backdrop: String,
+    /// A picture from the background library (its id) shown instead of the backdrop color.
+    /// The color still shows if the picture is missing (deleted, or a file from another
+    /// computer).
+    pub backdrop_image: Option<String>,
+    /// How much the backdrop picture is blurred (0..1).
+    pub backdrop_blur: f32,
+    /// How much the backdrop picture is darkened (0..1), so the character stands out.
+    pub backdrop_dim: f32,
 }
 
 impl Default for Avatar {
@@ -185,6 +256,7 @@ impl Default for Avatar {
             eyes: EyeStyle::Almond,
             eye_color: "#5a3a22".into(),
             eye_size: 1.0,
+            shape: FaceShape::default(),
             lip_color: "#b5615b".into(),
             resting: RestingFace::Neutral,
             glasses: Glasses::None,
@@ -196,7 +268,12 @@ impl Default for Avatar {
             earrings: true,
             outfit: Outfit::Sweater,
             outfit_color: "#3c6e71".into(),
+            scarf: Scarf::None,
+            scarf_color: "#7a4632".into(),
             backdrop: "#1d2b3a".into(),
+            backdrop_image: None,
+            backdrop_blur: 0.0,
+            backdrop_dim: 0.0,
         }
     }
 }
@@ -209,7 +286,7 @@ impl Avatar {
     /// Which avatar mode the avatar belongs to.
     pub fn category(&self) -> FaceMode {
         match (self.species, self.style) {
-            (Species::Human, AvatarStyle::Realistic) => FaceMode::Avatar3d,
+            (Species::Human, AvatarStyle::Realistic | AvatarStyle::Chibi) => FaceMode::Avatar3d,
             (Species::Human, AvatarStyle::Anime) => FaceMode::Anime,
             _ => FaceMode::Character,
         }
@@ -225,13 +302,21 @@ impl Avatar {
             (&mut self.lip_color, &d.lip_color),
             (&mut self.accessory_color, &d.accessory_color),
             (&mut self.outfit_color, &d.outfit_color),
+            (&mut self.scarf_color, &d.scarf_color),
             (&mut self.backdrop, &d.backdrop),
         ] {
             if !valid_hex(v) {
                 *v = dv.clone();
             }
         }
+        if self.backdrop_image.as_deref().is_some_and(|id| !crate::backgrounds::valid_id(id)) {
+            self.backdrop_image = None;
+        }
+        let unit = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+        self.backdrop_blur = unit(self.backdrop_blur);
+        self.backdrop_dim = unit(self.backdrop_dim);
         self.eye_size = if self.eye_size.is_finite() { self.eye_size.clamp(0.7, 1.5) } else { 1.0 };
+        self.shape = self.shape.sanitized();
         self.name = self.name.chars().filter(|c| !c.is_control()).take(40).collect::<String>().trim().to_string();
         if self.name.is_empty() {
             self.name = "My avatar".into();
@@ -269,6 +354,7 @@ fn preset(
         eyes,
         eye_color: eye_color.into(),
         eye_size: if style == AvatarStyle::Anime { 1.15 } else { 1.0 },
+        shape: FaceShape::default(),
         lip_color: if build == Build::Feminine { "#c0605f".into() } else { "#a8645a".into() },
         resting: RestingFace::Neutral,
         glasses: Glasses::None,
@@ -280,7 +366,12 @@ fn preset(
         earrings: false,
         outfit,
         outfit_color: outfit_color.into(),
+        scarf: Scarf::None,
+        scarf_color: "#7a4632".into(),
         backdrop: backdrop.into(),
+        backdrop_image: None,
+        backdrop_blur: 0.0,
+        backdrop_dim: 0.0,
     };
     tweak(&mut a);
     a
@@ -311,6 +402,23 @@ pub fn presets() -> Vec<Avatar> {
         }),
         preset("marcus", "Marcus", Realistic, Human, Masculine, "#5c3a21", H::Buzz, "#141414", EyeStyle::Round, "#2a1a10", Outfit::Suit, "#1d3557", "#14213d", |a| {
             a.facial_hair = FacialHair::Beard;
+        }),
+        // Nepali boy in a Bhadgaule topi, daura and checked scarf, on Nepal crimson.
+        preset("aarav", "Aarav", Chibi, Human, Neutral, "#f6d2b6", H::Short, "#1c1613", EyeStyle::Round, "#2b1a12", Outfit::Daura, "#3f7d52", "#d8392d", |a| {
+            a.headwear = Headwear::Topi;
+            a.accessory_color = "#17171b".into();
+            a.scarf = Scarf::Plaid;
+            a.scarf_color = "#7a4632".into();
+            a.blush = true;
+            a.resting = RestingFace::Smile;
+            a.lip_color = "#c0463b".into();
+        }),
+        // Little boy with tousled brown hair, big brown eyes and a blue hoodie, on white.
+        preset("milo", "Milo", Chibi, Human, Neutral, "#f9d6bd", H::Short, "#8a5530", EyeStyle::Round, "#6a3b1d", Outfit::Hoodie, "#1f5ed8", "#f5f7fb", |a| {
+            a.blush = true;
+            a.resting = RestingFace::Smile;
+            a.eye_size = 1.15;
+            a.lip_color = "#e59a8f".into();
         }),
         // Anime
         preset("sakura", "Sakura", Anime, Human, Feminine, "#ffe0d2", H::Twintails, "#f49ac2", EyeStyle::Sparkle, "#7b4fd6", Outfit::Tee, "#f7f7ff", "#ffd6e8", |a| {
@@ -415,7 +523,7 @@ pub fn import(path: &std::path::Path) -> AppResult<Avatar> {
     if meta.len() > 256 * 1024 {
         return Err(AppError::msg("That file is too large to be an avatar."));
     }
-    let a: Avatar = serde_json::from_slice(&std::fs::read(path)?).map_err(|e| AppError::msg(format!("Not a Mero avatar file: {e}")))?;
+    let a: Avatar = serde_json::from_slice(&std::fs::read(path)?).map_err(|e| AppError::msg(format!("Not a MyEasyRecorder avatar file: {e}")))?;
     save_custom(&Avatar { id: String::new(), ..a })
 }
 
@@ -629,6 +737,20 @@ struct Shape {
 
 impl Shape {
     fn for_avatar(a: &Avatar) -> Shape {
+        let mut s = Shape::style_base(a);
+        if a.species == Species::Human {
+            let k = a.shape;
+            s.rx *= 1.0 + 0.1 * k.width;
+            s.rz *= 1.0 + 0.04 * k.width;
+            s.chin_y += LENGTH_RANGE * k.length;
+            s.chin_w = (s.chin_w + 0.1 * k.chin).clamp(0.06, 0.5);
+            s.jaw_pow = (s.jaw_pow + 0.8 * k.jaw).clamp(1.4, 4.0);
+        }
+        s
+    }
+
+    /// The species' and style's own head, before the face shape.
+    fn style_base(a: &Avatar) -> Shape {
         let base = Shape { cy: -0.1, rx: 0.78, ry: 0.9, rz: 0.84, jaw_y: 0.08, chin_y: 1.0, chin_w: 0.24, jaw_pow: 2.3, ring_pow: 2.0, boxy: false };
         match a.species {
             Species::Robot => Shape { cy: -0.05, rx: 0.86, ry: 0.98, rz: 0.8, jaw_y: 0.9, chin_y: 0.95, chin_w: 0.8, jaw_pow: 2.0, ring_pow: 4.0, boxy: true },
@@ -639,6 +761,8 @@ impl Shape {
                 (AvatarStyle::Anime, Build::Masculine) => Shape { rx: 0.8, ry: 0.92, chin_w: 0.14, jaw_pow: 1.7, ..base },
                 (AvatarStyle::Anime, _) => Shape { rx: 0.82, ry: 0.94, chin_w: 0.1, jaw_pow: 1.55, chin_y: 0.96, ..base },
                 (AvatarStyle::Cartoon, _) => Shape { rx: 0.84, chin_w: 0.36, jaw_pow: 2.0, ..base },
+                // Round and chubby: full cheeks down to a soft, wide chin.
+                (AvatarStyle::Chibi, _) => Shape { cy: -0.04, rx: 0.94, ry: 0.9, rz: 0.86, jaw_y: 0.1, chin_y: 0.88, chin_w: 0.3, jaw_pow: 2.3, ..base },
                 (_, Build::Masculine) => Shape { rx: 0.8, chin_w: 0.3, jaw_pow: 3.0, ..base },
                 (_, Build::Feminine) => Shape { chin_w: 0.2, jaw_pow: 2.0, ..base },
                 _ => base,
@@ -916,6 +1040,9 @@ fn hair_spec(style: HairStyle, art: AvatarStyle) -> Option<HairSpec> {
             let mut f = vec![S(-98.0, 0.0, 1.03), S(-80.0, 22.0, 1.05), S(-50.0, 33.0, 1.06), S(-20.0, 38.0, 1.07), S(8.0, 41.0, 1.07), S(32.0, 36.0, 1.06), S(62.0, 28.0, 1.05), S(86.0, 18.0, 1.04), S(98.0, 0.0, 1.03)];
             if anime {
                 f = fringe(-98.0, 98.0, 6, 30.0, 14.0, 1.06);
+            } else if art == AvatarStyle::Chibi {
+                // Chunky rounded bangs down to the brows (they show under a topi too).
+                f = fringe(-98.0, 98.0, 4, 30.0, 4.0, 1.07);
             }
             let mut a = top_arc(1.11, 0.0);
             f.append(&mut a);
@@ -1028,9 +1155,25 @@ pub struct RenderOptions {
 }
 
 /// Reusable buffers for rendering avatars at a fixed output size.
+struct BackdropCache {
+    id: String,
+    /// The picture frame it was made from (GIFs change frames).
+    frame: usize,
+    /// Pre-flipped for a mirrored camera.
+    flip: bool,
+    w: u32,
+    h: u32,
+    blur: f32,
+    dim: f32,
+    data: std::sync::Arc<Vec<u8>>,
+}
+
 pub struct AvatarRenderer {
     pixmap: Option<Pixmap>,
     mask: Option<Mask>,
+    /// The backdrop picture fitted to the frame, blurred and dimmed.
+    backdrop: Option<BackdropCache>,
+    resizer: fast_image_resize::Resizer,
 }
 
 impl Default for AvatarRenderer {
@@ -1067,6 +1210,16 @@ impl<'a> Ctx<'a> {
             self.pm.stroke_path(&path, &solid(c, a), &s, Transform::identity(), None);
         }
     }
+    /// Stroke clipped to the current mask.
+    fn stroke_masked(&mut self, path: Option<Path>, c: Rgb, a: f32, w: f32) {
+        if w <= 0.05 || a <= 0.0 {
+            return;
+        }
+        if let Some(path) = path {
+            let s = Stroke { width: w, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() };
+            self.pm.stroke_path(&path, &solid(c, a), &s, Transform::identity(), Some(&*self.mask));
+        }
+    }
     fn fill_outlined(&mut self, pts: &[Vec2], smooth: bool, paint: &Paint, line: Rgb) {
         let make = || if smooth { smooth_closed(pts) } else { polygon(pts) };
         self.fill(make(), paint, false);
@@ -1080,7 +1233,7 @@ impl<'a> Ctx<'a> {
 
 impl AvatarRenderer {
     pub fn new() -> Self {
-        Self { pixmap: None, mask: None }
+        Self { pixmap: None, mask: None, backdrop: None, resizer: fast_image_resize::Resizer::new() }
     }
 
     fn buffers(&mut self, w: u32, h: u32) -> Option<(&mut Pixmap, &mut Mask)> {
@@ -1091,17 +1244,48 @@ impl AvatarRenderer {
         Some((self.pixmap.as_mut()?, self.mask.as_mut()?))
     }
 
+    /// The avatar's backdrop picture cover-fitted to `w`×`h` (BGRA), blurred and dimmed.
+    /// Prepared only when the picture, its settings or the frame size change.
+    /// `flip`: the output is shown mirrored, so the picture is pre-flipped to read the right
+    /// way round (the avatar is mirrored like a camera; its backdrop picture never is).
+    fn backdrop_image(&mut self, a: &Avatar, w: u32, h: u32, flip: bool) -> Option<std::sync::Arc<Vec<u8>>> {
+        let id = a.backdrop_image.as_deref()?;
+        let (blur, dim) = (a.backdrop_blur.clamp(0.0, 1.0), a.backdrop_dim.clamp(0.0, 1.0));
+        // A GIF changes frames: the current one is part of the key. A still picture is only
+        // loaded when the cache misses.
+        let current = if crate::backgrounds::is_animated(id) { Some(crate::backgrounds::load(id)?) } else { None };
+        let frame = current.as_ref().map_or(0, |f| f.data.as_ptr() as usize);
+        if let Some(c) = &self.backdrop {
+            if c.id == id && c.frame == frame && c.flip == flip && c.w == w && c.h == h && c.blur == blur && c.dim == dim {
+                return Some(c.data.clone());
+            }
+        }
+        let src = match current {
+            Some(f) => f,
+            None => crate::backgrounds::load(id)?,
+        };
+        let mut px = crate::backgrounds::cover(&mut self.resizer, &src, w, h, flip)?;
+        if blur > 0.0 {
+            blur_bgra(&mut self.resizer, &mut px, w, h, blur);
+        }
+        dim_bgra(&mut px, dim);
+        let data = std::sync::Arc::new(px);
+        self.backdrop = Some(BackdropCache { id: id.to_string(), frame, flip, w, h, blur, dim, data: data.clone() });
+        Some(data)
+    }
+
     /// Render the avatar into a `w`×`h` BGRA frame. Character placement draws the backdrop;
     /// Face placement draws over `camera` (which must be `w`×`h`). Also returns the
     /// avatar's coverage (0..255 per pixel), used as the cut-out mask for camera background
     /// effects.
     pub fn render(&mut self, a: &Avatar, pose: AvatarPose, e: Expression, opts: &RenderOptions, w: u32, h: u32, camera: Option<&Frame>) -> Option<(Frame, Vec<u8>)> {
+        let picture = if opts.placement == AvatarPlacement::Character { self.backdrop_image(a, w, h, opts.mirror) } else { None };
         let (pm, mask) = self.buffers(w, h)?;
         pm.fill(Color::TRANSPARENT);
         let shape = Shape::for_avatar(a);
         let head = Head::new(shape, &pose);
         let style_outline: f32 = match a.style {
-            AvatarStyle::Realistic => 0.0,
+            AvatarStyle::Realistic | AvatarStyle::Chibi => 0.0,
             AvatarStyle::Anime => 0.022,
             AvatarStyle::Cartoon => 0.034,
         };
@@ -1115,7 +1299,10 @@ impl AvatarRenderer {
             let mut pmut = cx.pm.as_mut();
             draw_expression_overlay(&mut pmut, cx.head.c, r, up, &e, opts.time, OverlayOpts { bgra: false, mirror: opts.mirror });
         }
-        let backdrop = Rgb::hex(&a.backdrop);
+        let backdrop = match &picture {
+            Some(p) => Backdrop::Picture(p),
+            None => Backdrop::Color(Rgb::hex(&a.backdrop)),
+        };
         Some(compose(cx.pm, opts.placement, backdrop, pose, camera, w, h))
     }
 }
@@ -1134,14 +1321,71 @@ fn resting(a: &Avatar, mut e: Expression) -> Expression {
     e
 }
 
+/// Blur a BGRA image by `amount` (0..1; 1 = a radius of ~4% of the long side): shrink it
+/// so the blur radius is a few pixels, box-blur twice, and scale back up.
+fn blur_bgra(resizer: &mut fast_image_resize::Resizer, px: &mut [u8], w: u32, h: u32, amount: f32) {
+    use fast_image_resize as fr;
+    let radius = amount * 0.04 * w.max(h) as f32;
+    if radius < 0.5 {
+        return;
+    }
+    let k = (radius / 3.0).max(1.0);
+    let (sw, sh) = (((w as f32 / k) as u32).max(2), ((h as f32 / k) as u32).max(2));
+    let r = (radius / k).round().max(1.0) as usize;
+    let mut small = vec![0u8; (sw * sh * 4) as usize];
+    {
+        let Ok(src) = fr::images::ImageRef::new(w, h, px, fr::PixelType::U8x4) else { return };
+        let Ok(mut dst) = fr::images::Image::from_slice_u8(sw, sh, &mut small, fr::PixelType::U8x4) else { return };
+        let opts = fr::ResizeOptions::new().resize_alg(fr::ResizeAlg::Convolution(fr::FilterType::Box)).use_alpha(false);
+        if resizer.resize(&src, &mut dst, &opts).is_err() {
+            return;
+        }
+    }
+    let mut tmp = Vec::new();
+    for _ in 0..2 {
+        super::effects::box_blur(&mut small, &mut tmp, sw as usize, sh as usize, 4, r);
+    }
+    let Ok(src) = fr::images::ImageRef::new(sw, sh, &small, fr::PixelType::U8x4) else { return };
+    let Ok(mut dst) = fr::images::Image::from_slice_u8(w, h, px, fr::PixelType::U8x4) else { return };
+    let opts = fr::ResizeOptions::new().resize_alg(fr::ResizeAlg::Convolution(fr::FilterType::Bilinear)).use_alpha(false);
+    let _ = resizer.resize(&src, &mut dst, &opts);
+}
+
+/// Darken a BGRA image by `amount` (0..1; 1 keeps a fifth of the brightness).
+fn dim_bgra(px: &mut [u8], amount: f32) {
+    if amount <= 0.0 {
+        return;
+    }
+    let k = (256.0 * (1.0 - 0.8 * amount.min(1.0))) as u32;
+    for p in px.chunks_exact_mut(4) {
+        for c in &mut p[..3] {
+            *c = (*c as u32 * k / 256) as u8;
+        }
+    }
+}
+
+/// What is behind a character: a lit color gradient, or a picture (BGRA, frame-sized).
+enum Backdrop<'a> {
+    Color(Rgb),
+    Picture(&'a [u8]),
+}
+
 /// Premultiplied RGBA layer over the backdrop or camera → BGRA frame + coverage.
-fn compose(pm: &Pixmap, placement: AvatarPlacement, backdrop: Rgb, pose: AvatarPose, camera: Option<&Frame>, w: u32, h: u32) -> (Frame, Vec<u8>) {
+fn compose(pm: &Pixmap, placement: AvatarPlacement, backdrop: Backdrop, pose: AvatarPose, camera: Option<&Frame>, w: u32, h: u32) -> (Frame, Vec<u8>) {
     let n = (w * h) as usize;
     let mut out = vec![0u8; n * 4];
     let mut cov = vec![0u8; n];
     let src = pm.data();
     let cam = camera.filter(|c| c.width == w && c.height == h && placement == AvatarPlacement::Face);
-    let (top, bottom) = (backdrop.mix(WHITE, 0.12), backdrop.shade(0.62));
+    let color = match backdrop {
+        Backdrop::Color(c) => c,
+        Backdrop::Picture(_) => WHITE,
+    };
+    let picture = match backdrop {
+        Backdrop::Picture(p) if p.len() >= n * 4 => Some(p),
+        _ => None,
+    };
+    let (top, bottom) = (color.mix(WHITE, 0.12), color.shade(0.62));
     let glow_c = pose.center + Vec2::new(0.0, pose.radius * 0.6);
     let glow_r2 = (pose.radius * 3.2).powi(2);
     for y in 0..h as usize {
@@ -1150,9 +1394,10 @@ fn compose(pm: &Pixmap, placement: AvatarPlacement, backdrop: Rgb, pose: AvatarP
         for x in 0..w as usize {
             let i = y * w as usize + x;
             let (sr, sg, sb, sa) = (src[i * 4] as u32, src[i * 4 + 1] as u32, src[i * 4 + 2] as u32, src[i * 4 + 3] as u32);
-            let (br, bg, bb) = match cam {
-                Some(c) => (c.data[i * 4 + 2] as u32, c.data[i * 4 + 1] as u32, c.data[i * 4] as u32),
-                None => {
+            let (br, bg, bb) = match (cam, picture) {
+                (Some(c), _) => (c.data[i * 4 + 2] as u32, c.data[i * 4 + 1] as u32, c.data[i * 4] as u32),
+                (None, Some(p)) => (p[i * 4 + 2] as u32, p[i * 4 + 1] as u32, p[i * 4] as u32),
+                (None, None) => {
                     let d2 = (x as f32 - glow_c.x).powi(2) + (y as f32 - glow_c.y).powi(2);
                     let g = (1.0 - d2 / glow_r2).max(0.0) * 0.18;
                     let c = row_bg.mix(WHITE, g);
@@ -1204,6 +1449,7 @@ fn draw_neck(cx: &mut Ctx, fade: bool) {
     let (nw, len) = match cx.a.species {
         Species::Robot => (0.2, 0.55),
         Species::Bear | Species::Cat => (0.34, 0.45),
+        _ if cx.a.style == AvatarStyle::Chibi => (0.28, 0.3),
         _ => (if cx.a.build == Build::Masculine { 0.31 } else { 0.27 }, 0.55),
     };
     let top_l = cx.head.proj(Vec3::new(-nw, 0.62, -0.1));
@@ -1238,8 +1484,10 @@ fn draw_body(cx: &mut Ctx, _w: u32, h: u32) {
     let c = cx.head.c;
     // The torso follows the head sideways but less, and leans a little with the head.
     let lean = cx.head.m[1][0].atan2(cx.head.m[0][0]) * 0.3;
-    let base = c + Vec2::new(0.0, r * 1.5 + breathe);
-    let shoulder_w = match (a.species, a.build) {
+    let chibi = a.style == AvatarStyle::Chibi;
+    // Chibi: a big head on a small body, shoulders right under the chin.
+    let base = c + Vec2::new(0.0, r * if chibi { 1.28 } else { 1.5 } + breathe);
+    let shoulder_w = if chibi { 0.88 } else { 1.0 } * match (a.species, a.build) {
         (Species::Robot, _) => 1.5,
         (Species::Bear, _) => 1.65,
         (_, Build::Masculine) => 1.6,
@@ -1262,6 +1510,10 @@ fn draw_body(cx: &mut Ctx, _w: u32, h: u32) {
     ];
     let cloth = Rgb::hex(&a.outfit_color);
     let line = INK;
+    let n = |x: f32, y: f32| rot(Vec2::new(x * r + yaw_shift * (1.0 - y.abs().min(1.0)), y * r));
+    if a.scarf != Scarf::None {
+        draw_scarf(cx, &n, bottom - base.y, true);
+    }
     if a.outfit == Outfit::Hoodie {
         // Hood behind the neck.
         let hood = [rot(Vec2::new(-r * 0.62, r * 0.12)), rot(Vec2::new(-r * 0.5, -r * 0.3)), rot(Vec2::new(0.0, -r * 0.42)), rot(Vec2::new(r * 0.5, -r * 0.3)), rot(Vec2::new(r * 0.62, r * 0.12))];
@@ -1279,16 +1531,20 @@ fn draw_body(cx: &mut Ctx, _w: u32, h: u32) {
     if cx.outline > 0.0 {
         cx.stroke(smooth_open(&torso), line, 1.0, cx.outline);
     }
-    // Shoulder shading for depth.
-    if a.style == AvatarStyle::Realistic {
+    // Shoulder shading for depth, kept inside the clothes (on a light backdrop it would
+    // otherwise show as a dark smudge beside the shoulders).
+    if matches!(a.style, AvatarStyle::Realistic | AvatarStyle::Chibi) {
+        cx.mask.clear();
+        if let Some(path) = torso_path() {
+            cx.mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
+        }
         for s in [-1.0f32, 1.0] {
             let sh = rot(Vec2::new(s * shoulder_w * 1.05, r * 0.9));
             let paint = radial(sh, r * 0.9, &[(0.0, cloth.shade(0.55), 0.45), (1.0, cloth.shade(0.55), 0.0)]);
-            cx.fill(PathBuilder::from_circle(sh.x, sh.y, r * 0.9), &paint, false);
+            cx.fill(PathBuilder::from_circle(sh.x, sh.y, r * 0.9), &paint, true);
         }
     }
     let skin = cx.skin;
-    let n = |x: f32, y: f32| rot(Vec2::new(x * r + yaw_shift * (1.0 - y.abs().min(1.0)), y * r));
     match (a.species, a.outfit) {
         (Species::Robot, _) => {
             // Chest panel with a glowing core.
@@ -1341,6 +1597,26 @@ fn draw_body(cx: &mut Ctx, _w: u32, h: u32) {
                 cx.fill(PathBuilder::from_circle(pendant.x, pendant.y, r * 0.05), &solid(Rgb(0.95, 0.8, 0.35), 1.0), false);
             }
         }
+        (_, Outfit::Daura) => {
+            // Overlapping front panel: a soft fold line down the chest.
+            let edge = [n(0.04, 0.2), n(0.07, 1.0), n(0.08, 2.4)];
+            cx.fill(polygon(&[n(0.04, 0.2), n(0.2, 0.2), n(0.24, 2.4), n(0.08, 2.4)]), &solid(cloth.shade(0.94), 1.0), false);
+            cx.stroke(smooth_open(&edge), cloth.shade(0.62), 1.0, r * 0.018);
+            // Band collar: two rounded halves meeting at the throat.
+            for s in [-1.0f32, 1.0] {
+                let collar = [n(s * 0.02, 0.08), n(s * 0.2, -0.02), n(s * 0.38, -0.1), n(s * 0.45, 0.02), n(s * 0.25, 0.15), n(s * 0.04, 0.24)];
+                cx.fill(smooth_closed(&collar), &solid(cloth.mix(WHITE, 0.05), 1.0), false);
+                cx.stroke(smooth_closed(&collar), cloth.shade(0.6), 1.0, r * 0.014);
+            }
+            // Ties at the chest.
+            for y in [0.55f32, 0.95] {
+                let k = n(0.07, y);
+                for d in [-1.0f32, 1.0] {
+                    let tail = [k, n(0.07 + d * 0.08, y + 0.05), n(0.07 + d * 0.05, y + 0.14)];
+                    cx.stroke(smooth_open(&tail), cloth.shade(0.55), 1.0, r * 0.014);
+                }
+            }
+        }
         (_, Outfit::Jacket) => {
             let inner = if cloth.lum() > 0.6 { Rgb(0.15, 0.15, 0.18) } else { WHITE.shade(0.95) };
             cx.fill(polygon(&[n(-0.42, -0.02), n(0.42, -0.02), n(0.3, 1.6), n(-0.3, 1.6)]), &solid(inner, 1.0), false);
@@ -1352,6 +1628,83 @@ fn draw_body(cx: &mut Ctx, _w: u32, h: u32) {
                 cx.fill_outlined(&collar, false, &solid(cloth.shade(0.75), 1.0), cloth.shade(0.45));
             }
         }
+    }
+    if a.scarf != Scarf::None {
+        draw_scarf(cx, &n, bottom - base.y, false);
+    }
+}
+
+/// Woven Dhaka colors.
+const DHAKA: [Rgb; 6] = [Rgb(0.78, 0.1, 0.16), Rgb(0.08, 0.08, 0.1), Rgb(0.97, 0.94, 0.86), Rgb(0.14, 0.45, 0.24), Rgb(0.96, 0.6, 0.1), Rgb(0.15, 0.3, 0.62)];
+
+/// A scarf around the neck: the part behind the neck (`back`) or the two ends hanging down
+/// the front. `n` maps body coordinates (head radii from the shoulder line) to pixels.
+fn draw_scarf(cx: &mut Ctx, n: &dyn Fn(f32, f32) -> Vec2, len: f32, back: bool) {
+    let a = cx.a;
+    let r = cx.r();
+    let col = Rgb::hex(&a.scarf_color);
+    let base = match a.scarf {
+        Scarf::Plaid => col.mix(Rgb(0.97, 0.93, 0.86), 0.8),
+        _ => col,
+    };
+    let edge = col.shade(0.55);
+    if back {
+        // Only a sliver shows between the neck and the shoulders.
+        let pts = [n(-0.6, 0.1), n(-0.46, -0.14), n(-0.2, -0.22), n(0.2, -0.22), n(0.46, -0.14), n(0.6, 0.1)];
+        cx.fill(smooth_closed(&pts), &solid(base.mix(col, 0.45).shade(0.72), 1.0), false);
+        return;
+    }
+    let bottom = len / r + 0.5;
+    for s in [-1.0f32, 1.0] {
+        // Quad corners: top outer, top inner, bottom inner, bottom outer.
+        let q = [n(s * 0.76, 0.02), n(s * 0.27, -0.16), n(s * 0.3, bottom), n(s * 0.84, bottom)];
+        let at = |u: f32, v: f32| q[0].lerp(q[1], u).lerp(q[3].lerp(q[2], u), v);
+        // The top comes over the shoulder from behind the neck, slightly rounded.
+        let outline: Vec<Vec2> = [(0.0, 0.0), (0.3, -0.012), (0.6, -0.016), (0.85, -0.01), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].iter().map(|&(u, v)| at(u, v)).collect();
+        cx.fill(polygon(&outline), &solid(base, 1.0), false);
+        cx.mask.clear();
+        if let Some(path) = polygon(&outline) {
+            cx.mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
+        }
+        let quad = |u0: f32, u1: f32, v0: f32, v1: f32| polygon(&[at(u0, v0), at(u1, v0), at(u1, v1), at(u0, v1)]);
+        let length = (bottom + 0.1).max(0.5);
+        match a.scarf {
+            Scarf::Plaid => {
+                // Checks: wide and thin bands both ways; where they cross the color deepens.
+                let period = 0.32 / length;
+                let mut v = -0.05;
+                while v < 1.05 {
+                    cx.fill(quad(-0.1, 1.1, v, v + period * 0.38), &solid(col, 0.55), true);
+                    cx.fill(quad(-0.1, 1.1, v + period * 0.62, v + period * 0.68), &solid(col.shade(0.6), 0.8), true);
+                    cx.fill(quad(-0.1, 1.1, v + period * 0.82, v + period * 0.86), &solid(WHITE, 0.6), true);
+                    v += period;
+                }
+                for (u0, u1, c, al) in [(0.06, 0.26, col, 0.55), (0.42, 0.46, col.shade(0.6), 0.8), (0.6, 0.8, col, 0.55), (0.9, 0.93, WHITE, 0.6)] {
+                    cx.fill(quad(u0, u1, -0.1, 1.1), &solid(c, al), true);
+                }
+            }
+            Scarf::Dhaka => {
+                let rows = (length / 0.2).ceil() as usize;
+                for row in 0..rows {
+                    let v = (row as f32 + 0.5) / rows as f32;
+                    cx.fill(quad(-0.1, 1.1, v + 0.42 / rows as f32, v + 0.5 / rows as f32), &solid(DHAKA[(row + 2) % 6], 0.9), true);
+                    for k in 0..3 {
+                        let u = (k as f32 + 0.5 + if row % 2 == 1 { 0.5 } else { 0.0 }) / 3.0;
+                        let c = at(u, v);
+                        let (du, dv) = (at(u + 0.12, v) - c, at(u, v + 0.3 / rows as f32) - c);
+                        let diamond = [c + du, c + dv, c - du, c - dv];
+                        cx.fill(polygon(&diamond), &solid(DHAKA[(row * 3 + k) % 6], 1.0), true);
+                        let inner = [c + du * 0.45, c + dv * 0.45, c - du * 0.45, c - dv * 0.45];
+                        cx.fill(polygon(&inner), &solid(DHAKA[(row * 3 + k + 2) % 6], 1.0), true);
+                    }
+                }
+            }
+            _ => {
+                // A soft fold down the middle.
+                cx.fill(quad(0.45, 0.6, -0.1, 1.1), &solid(col.shade(0.85), 0.6), true);
+            }
+        }
+        cx.stroke(polygon(&outline), edge, 0.8, r * 0.012);
     }
 }
 
@@ -1401,15 +1754,19 @@ fn draw_ears(cx: &mut Ctx) {
         }
         Species::Alien => {}
         Species::Human => {
+            // Chibi ears are big and sit at eye level.
+            let (ear_y, k) = if a.style == AvatarStyle::Chibi { (0.2, 1.45) } else { (0.16, 1.0) };
             for s in [-1.0f32, 1.0] {
-                let Some(q) = cx.head.shape.ring_point(s * PI / 2.0, 0.16, 1.0, 0.0) else { continue };
+                let Some(q) = cx.head.shape.ring_point(s * PI / 2.0, ear_y, 1.0, 0.0) else { continue };
                 let n = Vec3::new(s, 0.0, 0.45).norm();
                 let facing = cx.head.rot(n).z;
                 let c = cx.head.proj(q + Vec3::new(s * 0.03, 0.0, -0.04));
                 let up = cx.head.up();
-                let side = up.perp() * -1.0;
-                let wv = r * 0.1 * (0.45 + 0.55 * facing.max(0.0)) + r * 0.03;
-                let hv = r * 0.17;
+                // Screen-space "outward" for s = +1 (image right), so the ear grows away
+                // from the head instead of into it.
+                let side = up.perp();
+                let wv = (r * 0.1 * (0.45 + 0.55 * facing.max(0.0)) + r * 0.03) * k;
+                let hv = r * 0.17 * k;
                 let f = Frame2 { o: c, ax: side, ay: up * -1.0 };
                 let pts = f.map(&[(s * -0.2 * wv, -hv), (s * wv * 1.05, -hv * 0.75), (s * wv * 1.15, 0.0), (s * wv * 0.6, hv * 0.85), (s * -0.3 * wv, hv * 0.55)]);
                 let paint = solid(skin.shade(0.9), 1.0);
@@ -1439,6 +1796,8 @@ fn draw_head(cx: &mut Ctx) {
     let paint = match cx.a.style {
         AvatarStyle::Realistic => radial(light, r * 1.75, &[(0.0, skin.mix(WHITE, 0.16), 1.0), (0.5, skin, 1.0), (0.86, skin.shade(0.8), 1.0), (1.0, skin.shade(0.68), 1.0)]),
         AvatarStyle::Anime => radial(light, r * 2.0, &[(0.0, skin.mix(WHITE, 0.06), 1.0), (0.75, skin, 1.0), (1.0, skin.shade(0.93), 1.0)]),
+        // Soft, bright vinyl-toy shading.
+        AvatarStyle::Chibi => radial(light, r * 1.9, &[(0.0, skin.mix(WHITE, 0.22), 1.0), (0.5, skin, 1.0), (0.85, skin.shade(0.9), 1.0), (1.0, skin.shade(0.8), 1.0)]),
         AvatarStyle::Cartoon => {
             if cx.a.species == Species::Robot {
                 radial(light, r * 2.0, &[(0.0, skin.mix(WHITE, 0.45), 1.0), (0.5, skin, 1.0), (1.0, skin.shade(0.62), 1.0)])
@@ -1492,7 +1851,7 @@ fn draw_scalp(cx: &mut Ctx, spec: &HairSpec) {
     let o_local = cx.head.rot_t(Vec3::new(0.0, 0.0, f));
     let light = Vec3::new(-0.45, -0.6, 0.66).norm();
     let hair = cx.hair;
-    let anime = cx.a.style != AvatarStyle::Realistic;
+    let anime = matches!(cx.a.style, AvatarStyle::Anime | AvatarStyle::Cartoon);
     let mask = cx.mask.data();
     let mw = cx.mask.width() as usize;
     let data = cx.pm.data_mut();
@@ -1559,7 +1918,7 @@ fn hair_point(cx: &Ctx, hp: HairPt) -> Vec2 {
 fn hair_paint(cx: &Ctx, top: Vec2, bottom: Vec2) -> Paint<'static> {
     let hair = cx.hair;
     match cx.a.style {
-        AvatarStyle::Realistic => linear(top, bottom, &[(0.0, hair.mix(WHITE, 0.1), 1.0), (0.55, hair, 1.0), (1.0, hair.shade(0.72), 1.0)]),
+        AvatarStyle::Realistic | AvatarStyle::Chibi => linear(top, bottom, &[(0.0, hair.mix(WHITE, 0.1), 1.0), (0.55, hair, 1.0), (1.0, hair.shade(0.72), 1.0)]),
         _ => linear(top, bottom, &[(0.0, hair, 1.0), (0.7, hair, 1.0), (1.0, hair.shade(0.85), 1.0)]),
     }
 }
@@ -1660,6 +2019,27 @@ struct Layout {
 }
 
 fn layout(a: &Avatar) -> Layout {
+    let mut l = style_layout(a);
+    if a.species == Species::Human {
+        let k = a.shape;
+        // A longer lower face spreads the nose and mouth with it (chin at ~0.85 below the eyes).
+        let e0 = l.eye_y;
+        let stretch = 1.0 + LENGTH_RANGE * k.length / 0.85;
+        l.nose_y = e0 + (l.nose_y - e0) * stretch + 0.05 * k.nose_length;
+        l.mouth_y = e0 + (l.mouth_y - e0) * stretch + 0.05 * k.mouth_height;
+        l.mouth_y = l.mouth_y.min(Shape::for_avatar(a).chin_y - 0.2).max(l.nose_y + 0.14);
+        l.eye_x += 0.035 * k.eye_spacing;
+        l.eye_y += 0.05 * k.eye_height;
+        l.brow_dy -= 0.04 * k.brow_height;
+        l.mouth_w *= 1.0 + 0.22 * k.mouth_width;
+    }
+    l
+}
+
+/// How far the chin moves at the ends of the Face length slider (head units).
+const LENGTH_RANGE: f32 = 0.12;
+
+fn style_layout(a: &Avatar) -> Layout {
     let es = a.eye_size;
     match (a.species, a.style) {
         (Species::Robot, _) => Layout { eye_x: 0.34, eye_y: 0.0, eye_w: 0.17 * es, brow_dy: -0.25, nose_y: 0.35, mouth_y: 0.55, mouth_w: 0.3 },
@@ -1668,6 +2048,7 @@ fn layout(a: &Avatar) -> Layout {
         (Species::Cat, _) | (Species::Fox, _) => Layout { eye_x: 0.32, eye_y: 0.16, eye_w: 0.15 * es, brow_dy: -0.22, nose_y: 0.44, mouth_y: 0.56, mouth_w: 0.12 },
         (_, AvatarStyle::Anime) => Layout { eye_x: 0.32, eye_y: 0.24, eye_w: 0.16 * es, brow_dy: -0.25, nose_y: 0.5, mouth_y: 0.72, mouth_w: 0.11 },
         (_, AvatarStyle::Cartoon) => Layout { eye_x: 0.3, eye_y: 0.14, eye_w: 0.12 * es, brow_dy: -0.2, nose_y: 0.42, mouth_y: 0.66, mouth_w: 0.2 },
+        (_, AvatarStyle::Chibi) => Layout { eye_x: 0.33, eye_y: 0.2, eye_w: 0.17 * es, brow_dy: -0.27, nose_y: 0.43, mouth_y: 0.61, mouth_w: 0.13 },
         _ => Layout { eye_x: 0.33, eye_y: 0.12, eye_w: 0.135 * es, brow_dy: -0.19, nose_y: 0.43, mouth_y: 0.68, mouth_w: 0.19 },
     }
 }
@@ -1695,19 +2076,29 @@ fn draw_face(cx: &mut Ctx) {
         draw_facial_hair(cx, &l);
     }
     // Cheeks: blush grows with the smile.
-    if a.blush || a.style == AvatarStyle::Realistic {
+    let chibi = a.style == AvatarStyle::Chibi;
+    if a.blush || matches!(a.style, AvatarStyle::Realistic | AvatarStyle::Chibi) {
         for s in [-1.0f32, 1.0] {
-            let (x, y) = (s * (l.eye_x + 0.06), l.eye_y + 0.26);
+            let (x, y) = if chibi { (s * (l.eye_x + 0.07), l.eye_y + 0.24) } else { (s * (l.eye_x + 0.06), l.eye_y + 0.26) };
             let fv = vis(cx.head.facing(x, y));
             if fv <= 0.0 {
                 continue;
             }
             let c = cx.head.proj(cx.head.surf(x, y));
             let amt = if a.blush { 0.3 + 0.35 * cx.e.smile.max(0.0) } else { 0.12 + 0.12 * cx.e.smile.max(0.0) };
-            let pink = Rgb(0.95, 0.45, 0.5);
-            let rad = r * 0.17;
+            let pink = if chibi { Rgb(0.95, 0.5, 0.48) } else { Rgb(0.95, 0.45, 0.5) };
+            let rad = r * if chibi { 0.2 } else { 0.17 };
             let paint = radial(c, rad, &[(0.0, pink, amt * fv), (1.0, pink, 0.0)]);
             cx.fill(PathBuilder::from_circle(c.x, c.y, rad), &paint, true);
+            if chibi && a.blush {
+                // Little blush ticks.
+                let f = cx.head.frame(x, y, 0.0, 0.05);
+                let f = if s < 0.0 { f.mirrored() } else { f };
+                for k in [-0.5f32, 0.6] {
+                    let tick = f.map(&[(k + 0.2, -0.45), (k - 0.1, 0.45)]);
+                    cx.stroke(polygon(&tick), pink.shade(0.72), 0.75 * fv, r * 0.016);
+                }
+            }
         }
     }
     if a.freckles {
@@ -1809,6 +2200,15 @@ fn draw_nose(cx: &mut Ctx, l: &Layout) {
             let pts = f.map(&[(-0.08, 0.02), (-0.05, -0.06), (0.05, -0.06), (0.08, 0.02)]);
             cx.stroke(smooth_open(&pts), INK, fv, cx.outline * 0.8);
         }
+        (_, AvatarStyle::Chibi) => {
+            // A round button: soft shadow underneath, lit ball on top.
+            let shadow = f.ellipse(0.01, 0.035, 0.07, 0.035);
+            cx.fill(smooth_closed(&shadow), &solid(skin.shade(0.78), 0.45 * fv), false);
+            let c = f.at(0.0, 0.0);
+            let rad = r * 0.06;
+            let paint = radial(c + Vec2::new(-rad * 0.3, -rad * 0.35), rad * 1.25, &[(0.0, skin.mix(WHITE, 0.3), fv), (0.6, skin.mix(Rgb(0.95, 0.6, 0.55), 0.18), fv), (1.0, skin.shade(0.9), 0.0)]);
+            cx.fill(PathBuilder::from_circle(c.x, c.y, rad), &paint, false);
+        }
         _ => {
             // Realistic: shadow on the far side, nostrils, highlight on the tip.
             let side = if cx.head.m[0][2] > 0.0 { -1.0 } else { 1.0 };
@@ -1841,7 +2241,9 @@ fn draw_eye(cx: &mut Ctx, l: &Layout, s: f32, blink: f32) {
     // Eye frame: local u points away from the nose, 1 unit = eye half-width.
     let f = cx.head.frame(x, y, 0.0, l.eye_w);
     let f = if s < 0.0 { f.mirrored() } else { f };
-    let squint = (cx.e.smile.max(0.0) * 0.3).min(0.3);
+    // Only a real smile narrows the eyes: talking moves the mouth corners a little all the
+    // time, and following that would make the lids twitch with every word.
+    let squint = smoothstep(0.35, 0.85, cx.e.smile) * 0.25;
     let open = ((1.0 - blink) * (1.0 - squint)).clamp(0.0, 1.0);
     let (gx, gy) = (cx.e.gaze_x * s, cx.e.gaze_y);
     let ink = INK;
@@ -1886,16 +2288,18 @@ fn draw_eye(cx: &mut Ctx, l: &Layout, s: f32, blink: f32) {
         return;
     }
 
-    let anime = a.style == AvatarStyle::Anime || a.eyes == EyeStyle::Sparkle;
+    let chibi = a.style == AvatarStyle::Chibi;
+    let anime = a.style == AvatarStyle::Anime || a.eyes == EyeStyle::Sparkle || chibi;
     // Lid shapes (local u from inner corner -1 to outer corner +1).
     let (up_h, lo_h, tilt) = match a.eyes {
+        _ if chibi => (if a.eyes == EyeStyle::Sleepy { 0.75 } else { 1.0 }, 0.92, if a.eyes == EyeStyle::Almond { -0.08 } else { 0.0 }),
         EyeStyle::Almond => (0.62, 0.36, -0.12),
         EyeStyle::Sleepy => (0.42, 0.34, 0.0),
         EyeStyle::Cat => (0.7, 0.45, -0.22),
         EyeStyle::Sparkle => (1.05, 0.7, -0.05),
         EyeStyle::Round => (0.72, 0.5, 0.0),
     };
-    let (up_h, lo_h) = if anime && a.eyes != EyeStyle::Sparkle { (up_h * 1.35, lo_h * 1.3) } else { (up_h, lo_h) };
+    let (up_h, lo_h) = if anime && !chibi && a.eyes != EyeStyle::Sparkle { (up_h * 1.35, lo_h * 1.3) } else { (up_h, lo_h) };
     let lid = |k: f32| (k * up_h * open.max(0.0), k * lo_h * open.max(0.0));
     let (uh, lh) = lid(1.0);
     if open < 0.12 {
@@ -1921,11 +2325,14 @@ fn draw_eye(cx: &mut Ctx, l: &Layout, s: f32, blink: f32) {
     if let Some(path) = smooth_closed(&outline) {
         cx.mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
     }
-    let (iris_r, iris_h) = if anime { (0.62, 0.95) } else { (0.48, 0.48) };
+    let (iris_r, iris_h) = if chibi { (0.8, 0.98) } else if anime { (0.62, 0.95) } else { (0.48, 0.48) };
     let ic = f.at(0.05 + gx * 0.38, (gy * 0.25 + if anime { 0.05 } else { 0.0 }) * up_h);
     let iris: Vec<Vec2> = f.ellipse(0.0, 0.0, iris_r, iris_h * up_h.max(0.6)).iter().map(|q| *q + (ic - f.o)).collect();
     let ir = r * l.eye_w * iris_r;
-    let paint = if anime {
+    let paint = if chibi {
+        // Glossy toy eyes: dark on top, a warm glow at the bottom.
+        linear(ic - (f.ay * (iris_h * up_h)), ic + (f.ay * (iris_h * up_h)), &[(0.0, eye_col.shade(0.35), fv), (0.6, eye_col.shade(0.8), fv), (1.0, eye_col.mix(WHITE, 0.28), fv)])
+    } else if anime {
         linear(ic - (f.ay * (iris_h * up_h)), ic + (f.ay * (iris_h * up_h)), &[(0.0, eye_col.shade(0.4), fv), (0.55, eye_col, fv), (1.0, eye_col.mix(WHITE, 0.45), fv)])
     } else {
         radial(ic, ir * 1.1, &[(0.0, eye_col.mix(WHITE, 0.25), fv), (0.6, eye_col, fv), (1.0, eye_col.shade(0.45), fv)])
@@ -1934,13 +2341,13 @@ fn draw_eye(cx: &mut Ctx, l: &Layout, s: f32, blink: f32) {
     let pupil: Vec<Vec2> = if a.eyes == EyeStyle::Cat {
         f.ellipse(0.0, 0.0, 0.1, 0.75 * up_h).iter().map(|q| *q + (ic - f.o)).collect()
     } else {
-        let pr = if anime { 0.3 } else { 0.22 };
-        f.ellipse(0.0, 0.0, pr, pr * if anime { 1.4 } else { 1.0 }).iter().map(|q| *q + (ic - f.o)).collect()
+        let pr = if chibi { 0.4 } else if anime { 0.3 } else { 0.22 };
+        f.ellipse(0.0, 0.0, pr, pr * if chibi { 1.1 } else if anime { 1.4 } else { 1.0 }).iter().map(|q| *q + (ic - f.o)).collect()
     };
     cx.fill(smooth_closed(&pupil), &solid(Rgb(0.03, 0.03, 0.04), fv), true);
     // Highlights.
-    let h1 = ic + (f.at(-0.22, -0.3 * up_h) - f.o);
-    let hr = if anime { r * l.eye_w * 0.24 } else { r * l.eye_w * 0.12 };
+    let h1 = ic + (f.at(if chibi { -0.25 } else { -0.22 }, -0.3 * up_h) - f.o);
+    let hr = if chibi { r * l.eye_w * 0.3 } else if anime { r * l.eye_w * 0.24 } else { r * l.eye_w * 0.12 };
     cx.fill(PathBuilder::from_circle(h1.x, h1.y, hr), &solid(WHITE, 0.95 * fv), true);
     if anime {
         let h2 = ic + (f.at(0.22, 0.4 * up_h) - f.o);
@@ -1953,19 +2360,27 @@ fn draw_eye(cx: &mut Ctx, l: &Layout, s: f32, blink: f32) {
     }
     // Lash line and lower lid.
     let lash_w = match (anime, a.build) {
+        _ if chibi => r * 0.03,
         (true, _) => r * 0.042,
         (false, Build::Feminine) => r * 0.026,
         _ => r * 0.016,
     };
     let upper = f.map(&[(-1.0, 0.0), (-0.55, -uh * 0.85), (0.1, -uh), (0.7, -uh * 0.8 + tilt), (1.05, tilt - 0.02)]);
     cx.stroke(smooth_open(&upper), ink, fv, lash_w);
-    if anime || a.build == Build::Feminine {
+    if chibi {
+        // Two short lashes at the outer corner.
+        for (u, v, du, dv) in [(0.78, -uh * 0.62, 0.22, -0.2), (0.95, -uh * 0.3, 0.26, -0.08)] {
+            let lash = f.map(&[(u, v + tilt), (u + du, v + dv + tilt)]);
+            cx.stroke(polygon(&lash), ink, fv, lash_w * 0.6);
+        }
+    } else if anime || a.build == Build::Feminine {
         // Outer lash flick.
         let flick = f.map(&[(0.85, -uh * 0.5 + tilt), (1.25, -uh * 0.75 + tilt), (1.05, tilt)]);
         cx.fill(smooth_closed(&flick), &solid(ink, fv), false);
     }
     let lower = f.map(&[(-0.6, lh * 0.75), (0.0, lh), (0.6, lh * 0.9 + tilt * 0.3)]);
-    cx.stroke(smooth_open(&lower), if anime { ink } else { cx.skin.shade(0.55) }, 0.6 * fv, lash_w * 0.35);
+    let lower_col = if chibi { cx.skin.shade(0.7) } else if anime { ink } else { cx.skin.shade(0.55) };
+    cx.stroke(smooth_open(&lower), lower_col, 0.6 * fv, lash_w * 0.35);
     if a.style == AvatarStyle::Realistic {
         let crease = f.map(&[(-0.7, -uh - 0.25), (0.1, -uh - 0.42), (0.85, -uh * 0.8 - 0.25 + tilt)]);
         cx.stroke(smooth_open(&crease), cx.skin.shade(0.6), 0.6 * fv, r * 0.012);
@@ -1989,9 +2404,15 @@ fn draw_brow(cx: &mut Ctx, l: &Layout, s: f32, raise: f32) {
     // Inner end drops when frowning (angry), rises when worried.
     let inner = if raise < 0.0 { 0.32 * -raise } else { -0.12 * raise };
     let arch = 0.18 + 0.12 * raise.max(0.0);
-    let pts = f.map(&[(-0.95, inner), (-0.2, -arch), (0.55, -arch * 0.8), (1.05, 0.05)]);
+    let pts = if a.style == AvatarStyle::Chibi {
+        // Short, soft arcs.
+        f.map(&[(-0.6, inner * 0.8 + 0.02), (0.0, -arch - 0.04), (0.6, 0.02)])
+    } else {
+        f.map(&[(-0.95, inner), (-0.2, -arch), (0.55, -arch * 0.8), (1.05, 0.05)])
+    };
     let (col, w) = match (a.style, a.build) {
         (AvatarStyle::Anime, _) => (cx.hair.shade(0.75), r * 0.024),
+        (AvatarStyle::Chibi, _) => (cx.hair.shade(0.9), r * 0.042),
         (_, Build::Masculine) => (cx.hair.shade(0.8), r * 0.05),
         (_, Build::Feminine) => (cx.hair.shade(0.85), r * 0.03),
         _ => (cx.hair.shade(0.82), r * 0.04),
@@ -2059,7 +2480,8 @@ fn draw_mouth(cx: &mut Ctx, l: &Layout) {
             cx.stroke(smooth_open(&pts), lip.shade(0.45), fv, r * 0.012);
         } else {
             let w = if a.style == AvatarStyle::Cartoon { (cx.outline * 0.9).max(r * 0.02) } else { r * 0.018 };
-            cx.stroke(smooth_open(&pts), ink, fv, w);
+            let col = if a.style == AvatarStyle::Chibi { Rgb::hex(&a.lip_color).shade(0.85) } else { ink };
+            cx.stroke(smooth_open(&pts), col, fv, if a.style == AvatarStyle::Chibi { r * 0.024 } else { w });
         }
         return;
     }
@@ -2090,10 +2512,10 @@ fn draw_mouth(cx: &mut Ctx, l: &Layout) {
     cx.fill(smooth_closed(&tongue), &solid(Rgb(0.88, 0.42, 0.45), fv), true);
     let w = match a.style {
         AvatarStyle::Realistic => r * 0.014,
-        AvatarStyle::Anime => r * 0.02,
+        AvatarStyle::Anime | AvatarStyle::Chibi => r * 0.02,
         AvatarStyle::Cartoon => cx.outline.max(r * 0.02),
     };
-    let line = if a.style == AvatarStyle::Realistic && a.species == Species::Human { Rgb::hex(&a.lip_color).shade(0.7) } else { ink };
+    let line = if matches!(a.style, AvatarStyle::Realistic | AvatarStyle::Chibi) && a.species == Species::Human { Rgb::hex(&a.lip_color).shade(0.7) } else { ink };
     cx.stroke(smooth_closed(&outline), line, fv, w);
 }
 
@@ -2110,6 +2532,7 @@ fn draw_lips(cx: &mut Ctx, l: &Layout, m: &MouthShape, fv: f32) {
         (Species::Human, AvatarStyle::Realistic) => 1.0,
         (Species::Human, AvatarStyle::Cartoon) => 1.3,
         (Species::Human, AvatarStyle::Anime) => 1.6,
+        (Species::Human, AvatarStyle::Chibi) => 1.4,
         _ => 1.5,
     };
     // The mouth wraps around the face surface and stays above the chin.
@@ -2125,9 +2548,11 @@ fn draw_lips(cx: &mut Ctx, l: &Layout, m: &MouthShape, fv: f32) {
     let open = m.gap() >= CLOSED_GAP;
     let line_w = match a.style {
         AvatarStyle::Realistic => r * 0.014,
-        AvatarStyle::Anime => r * 0.02,
+        AvatarStyle::Anime | AvatarStyle::Chibi => r * 0.02,
         AvatarStyle::Cartoon => cx.outline.max(r * 0.02),
     };
+    // Chibi mouths are drawn in a deep lip color instead of ink.
+    let ink = if a.style == AvatarStyle::Chibi { Rgb::hex(&a.lip_color).shade(0.8) } else { INK };
 
     if !open {
         let seam: Vec<Vec2> = inner_top.iter().zip(&inner_bottom).map(|(t, b)| t.mid(*b)).collect();
@@ -2142,8 +2567,12 @@ fn draw_lips(cx: &mut Ctx, l: &Layout, m: &MouthShape, fv: f32) {
             cx.fill(PathBuilder::from_circle(hl.x, hl.y, r * l.mouth_w * 0.18), &solid(lip.mix(WHITE, 0.4), 0.35 * fv), false);
             cx.stroke(smooth_open(&map(&cx.head, &seam)), lip.shade(0.45), fv, r * 0.012);
         } else {
-            let w = if a.style == AvatarStyle::Cartoon { (cx.outline * 0.9).max(r * 0.02) } else { r * 0.018 };
-            cx.stroke(smooth_open(&map(&cx.head, &seam)), INK, fv, w);
+            let w = match a.style {
+                AvatarStyle::Cartoon => (cx.outline * 0.9).max(r * 0.02),
+                AvatarStyle::Chibi => r * 0.024,
+                _ => r * 0.018,
+            };
+            cx.stroke(smooth_open(&map(&cx.head, &seam)), ink, fv, w);
         }
         return;
     }
@@ -2179,7 +2608,7 @@ fn draw_lips(cx: &mut Ctx, l: &Layout, m: &MouthShape, fv: f32) {
         })
         .collect();
     cx.fill(smooth_closed(&map(&cx.head, &tongue)), &solid(Rgb(0.88, 0.42, 0.45), fv), true);
-    let line = if realistic { Rgb::hex(&a.lip_color).shade(0.7) } else { INK };
+    let line = if realistic { Rgb::hex(&a.lip_color).shade(0.7) } else { ink };
     cx.stroke(opening, line, fv, if realistic { r * 0.01 } else { line_w });
 }
 
@@ -2195,6 +2624,8 @@ fn draw_headwear(cx: &mut Ctx) {
     }
     match a.headwear {
         Headwear::None => {}
+        Headwear::Topi => draw_topi(cx, false),
+        Headwear::DhakaTopi => draw_topi(cx, true),
         Headwear::Beanie => {
             let mut pts = vec![];
             for i in 0..=10 {
@@ -2302,6 +2733,134 @@ fn draw_headwear(cx: &mut Ctx) {
     }
 }
 
+/// The Nepali topi: a brimless cap whose walls rise almost straight from a band around the
+/// head, taller at the front. Built in 3D so it turns and tilts with the head; the Dhaka
+/// version is covered in woven motifs that wrap around it.
+fn draw_topi(cx: &mut Ctx, dhaka: bool) {
+    let r = cx.r();
+    let col = Rgb::hex(&cx.a.accessory_color);
+    let sh = cx.head.shape;
+    let chibi = cx.a.style == AvatarStyle::Chibi;
+    let band_lat = if chibi { 15f32 } else { 22.0 }.to_radians();
+    let band_r = if chibi { 1.09 } else { 1.05 };
+    const N: usize = 40;
+    let lons: Vec<f32> = (0..N).map(|i| i as f32 / N as f32 * 2.0 * PI).collect();
+    let base: Vec<Vec3> = lons.iter().map(|&lon| sh.sphere_point(lon, band_lat, band_r)).collect();
+    // Taller at the front, so from the front the crown reads as an arc.
+    let height = |lon: f32| if chibi { 0.84 + 0.16 * lon.cos() } else { 0.74 + 0.14 * lon.cos() };
+    // Walls flare a little, then roll over into a soft domed top.
+    let flare = |v: f32| 1.0 + 0.05 * v - 0.16 * smoothstep(0.78, 1.0, v).powi(2);
+    let wall = |i: usize, v: f32| -> Vec3 {
+        let b = base[i];
+        let k = flare(v);
+        Vec3::new(b.x * k, b.y - height(lons[i]) * v, b.z * k)
+    };
+    let top: Vec<Vec3> = (0..N).map(|i| wall(i, 1.0)).collect();
+    let top_c = top.iter().fold(Vec3::new(0.0, 0.0, 0.0), |a, p| a + *p) * (1.0 / N as f32) + Vec3::new(0.0, -0.06, 0.0);
+    // How much the cap's wall faces the camera at a point (rotated normal z).
+    let m = cx.head.m;
+    let facing = move |v: Vec3| {
+        let n = Vec3::new(v.x / sh.rx, 0.0, v.z / sh.rz).norm();
+        m[2][0] * n.x + m[2][1] * n.y + m[2][2] * n.z
+    };
+    // The outline of the cap. The lower back of the wall is hidden behind the head (it would
+    // otherwise show as a brim when looking up), so only the walls facing the camera count
+    // there; the rolled-over top counts all round.
+    let mut pts: Vec<Vec2> = Vec::new();
+    for v in [0.0f32, 0.3, 0.6, 0.8, 0.9, 0.96, 1.0] {
+        for i in 0..N {
+            let p = wall(i, v);
+            if v >= 0.8 || facing(p) > -0.12 {
+                pts.push(cx.head.proj(p));
+            }
+        }
+    }
+    pts.push(cx.head.proj(top_c));
+    let hull = convex_hull(pts);
+    // A plain polygon: the hull is dense, and a spline would overshoot at the band corners.
+    let Some(body) = polygon(&hull) else { return };
+    // Lit from the upper left like the head.
+    let (lo, hi) = super::bounds(&hull).unwrap_or((cx.head.c, cx.head.c));
+    let fabric = col;
+    let paint = linear(Vec2::new(lo.x, lo.y), Vec2::new(hi.x, hi.y), &[(0.0, fabric.mix(WHITE, 0.2), 1.0), (0.4, fabric.mix(WHITE, 0.07), 1.0), (1.0, fabric.shade(0.72), 1.0)]);
+    cx.mask.clear();
+    cx.mask.fill_path(&body, FillRule::Winding, true, Transform::identity());
+    // Nothing of the cap shows below the front edge of its band: when looking up, the hull
+    // spans the band's far side too, and the forehead is in front of that.
+    let front: Vec<Vec2> = (N / 2..N).chain(0..N / 2).filter(|&i| facing(base[i]) > -0.12).map(|i| cx.head.proj(base[i])).collect();
+    if front.len() >= 2 {
+        let up = cx.head.up();
+        let right = up.perp();
+        let (first, last) = (front[0] - right * (r * 0.4), front[front.len() - 1] + right * (r * 0.4));
+        let mut region = vec![first + up * (r * 4.0), first];
+        region.extend(front.iter().copied());
+        region.extend([last, last + up * (r * 4.0)]);
+        if let Some(path) = polygon(&region) {
+            cx.mask.intersect_path(&path, FillRule::Winding, true, Transform::identity());
+        }
+    }
+    cx.fill(Some(body.clone()), &paint, true);
+    // The top, when the head tips toward the camera.
+    let up_z = cx.head.rot(Vec3::new(0.0, -1.0, 0.0)).z;
+    if up_z > 0.02 {
+        let lid: Vec<Vec2> = top.iter().map(|v| cx.head.proj(*v)).collect();
+        cx.fill(smooth_closed(&lid), &solid(fabric.mix(WHITE, 0.14), smoothstep(0.02, 0.3, up_z)), true);
+    }
+    if dhaka {
+        let rows = 6;
+        for row in 0..rows {
+            let v = (row as f32 + 0.5) / rows as f32 * 0.9;
+            // Woven stripe between motif rows.
+            let stripe: Vec<Vec2> = (0..=N).filter_map(|i| {
+                let p = wall(i % N, v + 0.45 / rows as f32);
+                (facing(p) > 0.0).then(|| cx.head.proj(p))
+            })
+            .collect();
+            if stripe.len() > 1 && row + 1 < rows {
+                cx.stroke_masked(polygon(&stripe), DHAKA[(row + 4) % 6], 0.85, r * 0.014);
+            }
+            for i in 0..N {
+                let j = (i as f32 + if row % 2 == 1 { 0.5 } else { 0.0 }) / N as f32 * 2.0 * PI;
+                let b = sh.sphere_point(j, band_lat, band_r + 0.005);
+                let k = flare(v);
+                let p = Vec3::new(b.x * k, b.y - height(j) * v, b.z * k);
+                let fz = facing(p);
+                if fz < 0.08 {
+                    continue;
+                }
+                let t = Vec3::new(sh.rx * j.cos(), 0.0, -sh.rz * j.sin()).norm() * 0.055;
+                let u = Vec3::new(0.0, -0.05, 0.0);
+                let c = cx.head.proj(p);
+                let corner = |q: Vec3| cx.head.proj(p + q);
+                let alpha = smoothstep(0.08, 0.3, fz);
+                let diamond = [corner(t), corner(u), corner(t * -1.0), corner(u * -1.0)];
+                cx.fill(polygon(&diamond), &solid(DHAKA[(row * 2 + i) % 6], alpha), true);
+                let dot = r * 0.012;
+                cx.fill(PathBuilder::from_circle(c.x, c.y, dot), &solid(DHAKA[(row * 2 + i + 3) % 6], alpha), true);
+            }
+        }
+    }
+    // Soft sheen up the front, and the stitched band along the bottom edge.
+    let glow_at = cx.head.proj(wall(N * 7 / 8, 0.62));
+    let glow = radial(glow_at, r * 0.55, &[(0.0, WHITE, if dhaka { 0.1 } else { 0.16 }), (1.0, WHITE, 0.0)]);
+    cx.fill(PathBuilder::from_circle(glow_at.x, glow_at.y, r * 0.55), &glow, true);
+    let mut run: Vec<Vec2> = Vec::new();
+    let mut runs: Vec<Vec<Vec2>> = Vec::new();
+    for i in 0..=N {
+        let p = wall(i % N, 0.0);
+        if facing(p) > -0.05 {
+            run.push(cx.head.proj(p));
+        } else if !run.is_empty() {
+            runs.push(std::mem::take(&mut run));
+        }
+    }
+    runs.push(run);
+    for run in runs.into_iter().filter(|r| r.len() > 1) {
+        cx.stroke_masked(smooth_open(&run), fabric.shade(0.6).mix(INK, 0.3), 0.8, r * 0.022);
+    }
+    cx.stroke_masked(Some(body), fabric.shade(0.5).mix(INK, 0.5), 0.9, (cx.outline).max(r * 0.012));
+}
+
 fn draw_glasses(cx: &mut Ctx) {
     let a = cx.a;
     if a.glasses == Glasses::None {
@@ -2403,6 +2962,35 @@ mod tests {
     }
 
     #[test]
+    fn face_shape_changes_the_head_and_features() {
+        let base = resolve("preset:nova").unwrap();
+        let k = |shape: FaceShape| Avatar { shape, ..base.clone() };
+        let wide = k(FaceShape { width: 1.0, ..Default::default() });
+        let long = k(FaceShape { length: 1.0, ..Default::default() });
+        assert!(Shape::for_avatar(&wide).rx > Shape::for_avatar(&base).rx);
+        assert!(Shape::for_avatar(&long).chin_y > Shape::for_avatar(&base).chin_y);
+        // A longer face carries the mouth down with the chin.
+        assert!(layout(&long).mouth_y > layout(&base).mouth_y);
+        // Extreme settings keep the mouth above the chin and below the nose.
+        for v in [-1.0f32, 1.0] {
+            let a = k(FaceShape { width: v, length: v, jaw: v, chin: v, eye_spacing: v, eye_height: v, brow_height: v, nose_length: -v, mouth_height: v, mouth_width: v });
+            let (l, sh) = (layout(&a), Shape::for_avatar(&a));
+            assert!(l.mouth_y < sh.chin_y - 0.15 && l.mouth_y > l.nose_y + 0.1, "{v}");
+            let mut r = AvatarRenderer::new();
+            assert!(r.render(&a, pose(320, 240, 0.3), Expression::default(), &opts(), 320, 240, None).is_some());
+        }
+        // Characters keep their own heads.
+        let cat = resolve("preset:mochi").unwrap();
+        let shaped = Avatar { shape: FaceShape { width: 1.0, ..Default::default() }, ..cat.clone() };
+        assert_eq!(Shape::for_avatar(&shaped).rx, Shape::for_avatar(&cat).rx);
+        // Avatars saved before face shapes existed load with none; bad numbers are clamped.
+        let old: Avatar = serde_json::from_str(r##"{"name":"Old","skin":"#c68a62"}"##).unwrap();
+        assert_eq!(old.shape, FaceShape::default());
+        let bad = Avatar { shape: FaceShape { width: 7.0, jaw: f32::NAN, ..Default::default() }, ..base }.sanitized();
+        assert_eq!((bad.shape.width, bad.shape.jaw), (1.0, 0.0));
+    }
+
+    #[test]
     fn presets_have_unique_ids_and_categories() {
         let p = presets();
         let mut ids: Vec<_> = p.iter().map(|a| a.id.clone()).collect();
@@ -2471,6 +3059,126 @@ mod tests {
         assert_eq!(a.skin, Avatar::default().skin);
         assert_eq!(a.eye_size, 1.5);
         assert_eq!(a.name, "My avatar");
+    }
+
+    #[test]
+    fn nepali_options_roundtrip_and_old_files_still_load() {
+        let a = resolve("preset:aarav").unwrap();
+        assert_eq!(a.category(), FaceMode::Avatar3d);
+        let j = serde_json::to_string(&a).unwrap();
+        for k in [r#""style":"chibi""#, r#""headwear":"topi""#, r#""outfit":"daura""#, r#""scarf":"plaid""#, r#""scarfColor":"#] {
+            assert!(j.contains(k), "{k} in {j}");
+        }
+        let d = Avatar { headwear: Headwear::DhakaTopi, scarf: Scarf::Dhaka, ..a.clone() };
+        assert!(serde_json::to_string(&d).unwrap().contains(r#""headwear":"dhakaTopi""#));
+        assert_eq!(serde_json::from_str::<Avatar>(&serde_json::to_string(&d).unwrap()).unwrap(), d);
+        // Files saved before scarves existed load without one.
+        let old: Avatar = serde_json::from_str(r#"{"id":"custom:abc","name":"Old","outfit":"suit"}"#).unwrap();
+        assert_eq!((old.scarf, old.scarf_color.as_str()), (Scarf::None, "#7a4632"));
+        let bad = Avatar { scarf_color: "plaid".into(), ..a }.sanitized();
+        assert_eq!(bad.scarf_color, Avatar::default().scarf_color);
+    }
+
+    #[test]
+    fn backdrop_picture_shows_behind_the_character() {
+        let (w, h) = (200u32, 200u32);
+        let id = "bg-00000000000000ff.jpg";
+        let a = Avatar { backdrop_image: Some(id.into()), ..resolve("preset:aarav").unwrap() };
+        assert!(serde_json::to_string(&a).unwrap().contains(r#""backdropImage":"bg-00000000000000ff.jpg""#));
+        let mut r = AvatarRenderer::new();
+        // A magenta picture, as if loaded from the library and fitted to the frame.
+        let pic: Vec<u8> = (0..w * h).flat_map(|_| [200u8, 10, 220, 255]).collect();
+        r.backdrop = Some(BackdropCache { id: id.into(), frame: 0, flip: false, w, h, blur: 0.0, dim: 0.0, data: std::sync::Arc::new(pic) });
+        let p = pose(w, h, 0.0);
+        let (f, cov) = r.render(&a, p, Expression::default(), &opts(), w, h, None).unwrap();
+        assert_eq!(cov[0], 0);
+        assert_eq!(&f.data[..3], &[200, 10, 220], "the corner shows the picture");
+        // A mirrored camera needs the picture pre-flipped: the unflipped one is not reused
+        // (and with no such file in the library, the color backdrop shows instead).
+        let mirrored = RenderOptions { mirror: true, ..opts() };
+        let (f, _) = r.render(&a, p, Expression::default(), &mirrored, w, h, None).unwrap();
+        assert_ne!(&f.data[..3], &[200, 10, 220], "unflipped picture reused for a mirrored camera");
+        let flipped: Vec<u8> = (0..w * h).flat_map(|_| [10u8, 200, 30, 255]).collect();
+        r.backdrop = Some(BackdropCache { id: id.into(), frame: 0, flip: true, w, h, blur: 0.0, dim: 0.0, data: std::sync::Arc::new(flipped) });
+        let (f, _) = r.render(&a, p, Expression::default(), &mirrored, w, h, None).unwrap();
+        assert_eq!(&f.data[..3], &[10, 200, 30], "the flipped picture shows when mirrored");
+        let mid = ((h / 2 * w + w / 2) * 4) as usize;
+        assert_ne!(&f.data[mid..mid + 3], &[200, 10, 220], "the face covers it");
+        // A picture that isn't in the library: the backdrop color shows instead.
+        let gone = Avatar { backdrop_image: Some("bg-0000000000000abc.jpg".into()), ..a.clone() };
+        let (f, _) = r.render(&gone, p, Expression::default(), &opts(), w, h, None).unwrap();
+        assert_ne!(&f.data[..3], &[200, 10, 220]);
+        // Ids that could reach outside the library are dropped.
+        for bad in ["../secret.jpg", "/etc/passwd", "bg-x/../../y.jpg"] {
+            assert_eq!(Avatar { backdrop_image: Some(bad.into()), ..a.clone() }.sanitized().backdrop_image, None, "{bad}");
+        }
+        assert_eq!(a.clone().sanitized().backdrop_image.as_deref(), Some(id));
+        // Older files have no picture.
+        let old: Avatar = serde_json::from_str(r#"{"id":"custom:abc","name":"Old"}"#).unwrap();
+        assert_eq!(old.backdrop_image, None);
+    }
+
+    #[test]
+    fn backdrop_blur_and_dim() {
+        let (w, h) = (320u32, 180u32);
+        // Black and white stripes 4 px wide.
+        let stripes: Vec<u8> = (0..w * h).flat_map(|i| if (i % w) / 4 % 2 == 0 { [0u8, 0, 0, 255] } else { [255, 255, 255, 255] }).collect();
+        let spread = |px: &[u8]| {
+            let row = &px[(h / 2 * w * 4) as usize..((h / 2 + 1) * w * 4) as usize];
+            // Away from the edges (the first stripe is black, so the border reads darker).
+            let v: Vec<u8> = row.chunks_exact(4).map(|p| p[1]).skip(w as usize / 5).take(w as usize * 3 / 5).collect();
+            (*v.iter().max().unwrap() as i32 - *v.iter().min().unwrap() as i32, v.iter().map(|&x| x as u32).sum::<u32>() / v.len() as u32)
+        };
+        let mut rs = fast_image_resize::Resizer::new();
+        let mut none = stripes.clone();
+        blur_bgra(&mut rs, &mut none, w, h, 0.0);
+        assert_eq!(none, stripes, "no blur leaves the picture alone");
+        let mut soft = stripes.clone();
+        blur_bgra(&mut rs, &mut soft, w, h, 1.0);
+        let (range, mean) = spread(&soft);
+        assert!(range < 40, "stripes are blurred into gray: {range}");
+        assert!((100..155).contains(&mean), "brightness kept: {mean}");
+        let mut dark = stripes.clone();
+        dim_bgra(&mut dark, 1.0);
+        assert!((49..=52).contains(&spread(&dark).0), "full dim keeps a fifth");
+        assert_eq!(dark[3], 255, "alpha untouched");
+        // Settings are kept within range.
+        let a = Avatar { backdrop_blur: 3.0, backdrop_dim: f32::NAN, ..Avatar::default() }.sanitized();
+        assert_eq!((a.backdrop_blur, a.backdrop_dim), (1.0, 0.0));
+        let j = serde_json::to_string(&Avatar { backdrop_blur: 0.5, ..Avatar::default() }).unwrap();
+        assert!(j.contains(r#""backdropBlur":0.5"#) && j.contains(r#""backdropDim":0.0"#), "{j}");
+    }
+
+    #[test]
+    fn topi_sits_on_the_head_and_ears_show() {
+        let a = resolve("preset:aarav").unwrap();
+        let bare = Avatar { headwear: Headwear::None, ..a.clone() };
+        let (w, h) = (400u32, 400u32);
+        let mut r = AvatarRenderer::new();
+        let p = AvatarPose { radius: 100.0, center: Vec2::new(200.0, 220.0), ..pose(w, h, 0.0) };
+        let at = |f: &Frame, x: f32, y: f32| {
+            let i = ((y as u32 * w + x as u32) * 4) as usize;
+            [f.data[i], f.data[i + 1], f.data[i + 2]]
+        };
+        let (with, cov) = r.render(&a, p, Expression::default(), &opts(), w, h, None).unwrap();
+        let (without, cov0) = r.render(&bare, p, Expression::default(), &opts(), w, h, None).unwrap();
+        // Above the crown: cap, not backdrop.
+        let crown = (200.0, 220.0 - 1.22 * 100.0);
+        assert!(cov[(crown.1 as u32 * w + crown.0 as u32) as usize] > 200);
+        assert_eq!(cov0[(crown.1 as u32 * w + crown.0 as u32) as usize], 0);
+        assert!(at(&with, crown.0, crown.1).iter().all(|&c| c < 90), "black topi: {:?}", at(&with, crown.0, crown.1));
+        // Ears stick out past the cheeks at eye level.
+        for x in [200.0 - 1.05 * 100.0, 200.0 + 1.05 * 100.0] {
+            assert!(cov0[((220 + 20) * w + x as u32) as usize] > 200, "ear at x {x}");
+        }
+        let _ = without;
+        // Looking up, the forehead under the band is skin, not cap.
+        let up = AvatarPose { pitch: -0.35, ..p };
+        let (f, _) = r.render(&a, up, Expression::default(), &opts(), w, h, None).unwrap();
+        let head = Head::new(Shape::for_avatar(&a), &up);
+        let brow = head.proj(head.surf(0.0, -0.12));
+        let px = at(&f, brow.x, brow.y);
+        assert!(px[2] > 180 && px[1] > 140, "forehead shows under the cap: {px:?}");
     }
 
     #[test]

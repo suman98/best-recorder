@@ -63,6 +63,8 @@ pub struct StudioConfig {
     pub mic_enabled: bool,
     pub mic_id: Option<String>,
     pub mic_gain: f32,
+    /// Remove steady background noise (fans, hum, hiss) from the microphone.
+    pub noise_suppression: bool,
     pub system_audio: bool,
     pub width: u32,
     pub height: u32,
@@ -88,6 +90,7 @@ impl Default for StudioConfig {
             mic_enabled: true,
             mic_id: None,
             mic_gain: 1.0,
+            noise_suppression: true,
             system_audio: false,
             width: 1920,
             height: 1080,
@@ -432,6 +435,7 @@ impl Engine {
         }
         if let Some(m) = &src.mic {
             m.shared.set_gain(next.mic_gain);
+            m.shared.set_noise_suppression(next.noise_suppression);
         }
 
         // System audio
@@ -492,6 +496,11 @@ impl Engine {
         &self.shared.face
     }
 
+    /// The live camera's raw frames, while a camera is open.
+    pub fn camera_frames(&self) -> Option<Arc<FrameSlot>> {
+        self.shared.camera_slot.read().clone()
+    }
+
     pub fn set_face(&self, s: FaceSettings) {
         self.shared.face.set_settings(s);
     }
@@ -521,6 +530,18 @@ impl Engine {
             segment_count: r.segment_count,
             error: r.error.clone(),
         }
+    }
+
+    /// Re-derives the session totals after checkpoints of the session being recorded were
+    /// edited (e.g. one was deleted while paused), so the recording clock matches what is kept.
+    pub fn session_edited(&self, m: &SessionManifest) {
+        let mut r = self.rec.lock();
+        if r.session_id.as_deref() != Some(m.id.as_str()) {
+            return;
+        }
+        r.recorded_secs = m.segments.iter().filter(|s| s.status != SegmentStatus::Recording).map(|s| s.duration).sum();
+        r.segment_count = m.segments.len();
+        emit(&self.app, "recorder://state", self.status_of(&r));
     }
 
     fn set_state(&self, r: &mut RecCtl, s: RecorderState) {
@@ -1182,7 +1203,10 @@ fn compositor_loop(shared: Arc<Shared>, app: AppHandle, control: Sender<Control>
         let face_on = face.active() && camera.is_some();
         let shield = face_on && face.shielded();
         let shield_since = shared.face.shield_since();
-        let usable = |f: &Arc<Frame>| if shield { f.captured_at > shield_since } else { f.captured_at.elapsed() < Duration::from_millis(500) };
+        // Processed frames stay in use through short hiccups (a busy CPU can delay person
+        // segmentation): falling back to the raw camera for a moment would flash the real
+        // background in and out of the recording.
+        let usable = |f: &Arc<Frame>| if shield { f.captured_at > shield_since } else { f.captured_at.elapsed() < Duration::from_millis(1500) };
         let fx_camera = if (effect != CameraBackground::None || face_on) && camera.is_some() { shared.camera_fx_slot.latest().filter(usable) } else { None };
         let shown_camera = if shield { fx_camera.clone() } else { fx_camera.clone().or_else(|| camera.clone()) };
         // The source tracks get the transformed camera too, so a re-rendered layout never
@@ -1314,10 +1338,13 @@ fn camera_fx_loop(shared: Arc<Shared>) {
     let mut last_seq = u64::MAX;
     let mut last_slot = 0usize;
     let mut logged = false;
+    let mut skipped: Option<(CameraBackground, &str)> = None;
     while !shared.quit.load(Ordering::Relaxed) {
         let (effect, image_id, mirror) = {
             let l = shared.layout.lock();
-            (l.layout.camera.background, l.layout.camera.background_image.clone(), l.layout.camera.mirror)
+            let c = &l.layout.camera;
+            fx.set_blur(c.background_blur, c.background_image_blur);
+            (c.background, c.background_image.clone(), c.mirror)
         };
         let image = image_id.as_deref().filter(|_| effect == CameraBackground::Image).and_then(crate::backgrounds::load);
         let settings = shared.face.settings();
@@ -1395,7 +1422,24 @@ fn camera_fx_loop(shared: Arc<Shared>) {
                     (p, _) => p,
                 }
             };
-            mask.and_then(|m| fx.composite(&base, &m, effect, image.as_deref(), mirror))
+            let had_mask = mask.is_some();
+            let out = mask.and_then(|m| fx.composite(&base, &m, effect, image.as_deref(), mirror));
+            if out.is_none() {
+                let why = if effect == CameraBackground::Image && image.is_none() {
+                    "no picture"
+                } else if !had_mask {
+                    "no person mask"
+                } else {
+                    "composite failed"
+                };
+                if skipped != Some((effect, why)) {
+                    log::warn!("camera fx: background {effect:?} not applied ({why}; picture {image_id:?})");
+                    skipped = Some((effect, why));
+                }
+            } else {
+                skipped = None;
+            }
+            out
         };
         if !logged && (face_on || finished.is_some()) {
             logged = true;

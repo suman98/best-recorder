@@ -1,13 +1,16 @@
 import { useEffect } from "react";
-import { Clapperboard, LibraryBig, MonitorPlay, PictureInPicture2, Smartphone, Video, X } from "lucide-react";
+import { Clapperboard, LaptopMinimal, LibraryBig, MonitorPlay, Moon, PictureInPicture2, Smartphone, Sun, Video, X } from "lucide-react";
 import { isLive, useStudio } from "./store/studio";
 import { StudioView } from "./components/studio/StudioView";
 import { EditorView } from "./components/editor/EditorView";
 import { MiniBar } from "./components/MiniBar";
 import { LibraryView } from "./components/library/LibraryView";
+import { CountdownOverlay } from "./components/CountdownOverlay";
 import { formatClock, cx } from "./lib/format";
 import type { RecordingMode } from "./lib/types";
 import { useRecordingClock } from "./components/studio/useRecordingClock";
+import { useAppName } from "./lib/appName";
+import { setThemePref, useThemePref, type ThemePref } from "./lib/theme";
 
 export default function App() {
   const init = useStudio((s) => s.init);
@@ -20,6 +23,11 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && useStudio.getState().countdown !== null) {
+        e.preventDefault();
+        useStudio.getState().cancelCountdown();
+        return;
+      }
       if (!(e.metaKey || e.ctrlKey) || !e.shiftKey) return;
       const s = useStudio.getState();
       const st = s.recorder.state;
@@ -50,6 +58,7 @@ export default function App() {
         {view === "editor" && <EditorView />}
         {view === "library" && <LibraryView />}
       </main>
+      <CountdownOverlay />
       <Toasts />
     </div>
   );
@@ -70,6 +79,7 @@ function TopBar() {
   const live = isLive(state);
   const modeLocked = live && state !== "paused";
   const clock = useRecordingClock();
+  const appName = useAppName();
 
   return (
     <header data-tauri-drag-region className="flex h-12 shrink-0 items-center border-b border-line bg-panel pl-[84px] pr-3">
@@ -77,7 +87,7 @@ function TopBar() {
         <span className="relative flex h-4 w-4 items-center justify-center rounded-full border-[1.5px] border-fg/80">
           <span className="h-1.5 w-1.5 rounded-full bg-rec" />
         </span>
-        Mero Recorder
+        {appName}
       </div>
 
       <nav className="flex items-center gap-0.5">
@@ -112,6 +122,7 @@ function TopBar() {
       </div>
 
       <div className="flex min-w-[150px] items-center justify-end gap-2">
+        <ThemeToggle />
         <button
           onClick={() => useStudio.getState().setMini(true)}
           title="Shrink to a small floating recorder that stays out of the video (⌘⇧M)"
@@ -135,6 +146,36 @@ function TopBar() {
         )}
       </div>
     </header>
+  );
+}
+
+const themes: { value: ThemePref; label: string; icon: typeof Sun }[] = [
+  { value: "system", label: "Match system appearance", icon: LaptopMinimal },
+  { value: "light", label: "Light theme", icon: Sun },
+  { value: "dark", label: "Dark theme", icon: Moon },
+];
+
+function ThemeToggle() {
+  const pref = useThemePref();
+  return (
+    <div role="radiogroup" aria-label="Theme" className="flex rounded-lg border border-line bg-bg p-[3px]">
+      {themes.map((t) => (
+        <button
+          key={t.value}
+          role="radio"
+          aria-checked={pref === t.value}
+          aria-label={t.label}
+          title={t.label}
+          onClick={() => setThemePref(t.value)}
+          className={cx(
+            "flex h-6 w-7 items-center justify-center rounded-md transition-colors",
+            pref === t.value ? "bg-line-strong text-fg shadow-[0_1px_2px_rgb(0_0_0/0.2)]" : "text-faint hover:bg-raised hover:text-fg",
+          )}
+        >
+          <t.icon size={13} />
+        </button>
+      ))}
+    </div>
   );
 }
 

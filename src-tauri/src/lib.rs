@@ -1,4 +1,4 @@
-//! Mero Recorder — Rust core.
+//! MyEasyRecorder — Rust core.
 //!
 //! Module map:
 //! * `capture`    – screen / window / region capture (ScreenCaptureKit on macOS) + system audio
@@ -44,12 +44,17 @@ use std::sync::Arc;
 use tauri::Manager;
 
 pub fn run() {
+    let context = tauri::generate_context!();
+    storage::set_app_name(&context.package_info().name);
     init_logging();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
+            if let Some(main) = app.get_webview_window("main") {
+                let _ = main.set_title(storage::app_name());
+            }
             if let Ok(dir) = app.path().resource_dir() {
                 face::detection::set_resource_dir(dir);
             }
@@ -78,6 +83,10 @@ pub fn run() {
                 if face_flag.exists() && std::fs::remove_file(&face_flag).is_ok() {
                     selftest::face_check(engine.clone());
                 }
+                let bg_flag = storage::base_dir().join("camerabgtest.flag");
+                if bg_flag.exists() && std::fs::remove_file(&bg_flag).is_ok() {
+                    selftest::camera_bg_check(engine.clone());
+                }
                 let laser_flag = storage::base_dir().join("lasertest.flag");
                 if laser_flag.exists() && std::fs::remove_file(&laser_flag).is_ok() {
                     selftest::laser_check(engine.clone());
@@ -93,6 +102,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_environment,
             commands::request_screen_permission,
+            commands::get_permissions,
+            commands::request_media_permission,
+            commands::relaunch_app,
             commands::list_sources,
             commands::configure,
             commands::sources_status,
@@ -133,9 +145,80 @@ pub fn run() {
             commands::import_avatar,
             commands::export_avatar,
             commands::render_avatar,
+            commands::avatar_from_face,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Mero Recorder");
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    close_main(window.app_handle());
+                }
+            }
+        })
+        .build(context)
+        .expect("error while building MyEasyRecorder")
+        .run(|app, event| {
+            // Clicking the Dock icon brings the hidden main window back.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event {
+                show_main(app);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app, event);
+        });
+}
+
+/// The close button. On macOS the app keeps running with the window hidden, as Mac apps do;
+/// clicking the Dock icon shows it again (a recording in progress carries on). Elsewhere the
+/// app quits, after finishing any recording, since nothing would be left to reopen it from.
+fn close_main(app: &tauri::AppHandle) {
+    let Some(win) = app.get_webview_window("main") else { return };
+    #[cfg(target_os = "macos")]
+    {
+        if win.is_fullscreen().unwrap_or(false) {
+            // Hiding a full-screen window leaves an empty Space behind: leave full screen first.
+            let _ = win.set_fullscreen(false);
+            std::thread::spawn(move || {
+                let t = std::time::Instant::now();
+                while win.is_fullscreen().unwrap_or(false) && t.elapsed() < std::time::Duration::from_secs(3) {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(700));
+                let _ = win.hide();
+            });
+        } else {
+            let _ = win.hide();
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = win.hide();
+        let app = app.clone();
+        std::thread::spawn(move || {
+            if let Some(engine) = app.try_state::<Arc<recorder::Engine>>() {
+                use recorder::RecorderState as S;
+                if matches!(engine.state(), S::Recording | S::Paused) {
+                    let _ = engine.stop();
+                }
+                let t = std::time::Instant::now();
+                while matches!(engine.state(), S::Preparing | S::Recording | S::Pausing | S::Paused | S::Resuming | S::Stopping | S::Processing)
+                    && t.elapsed() < std::time::Duration::from_secs(60)
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            }
+            app.exit(0);
+        });
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn show_main(app: &tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+    }
 }
 
 /// Log to stderr and to `<data>/logs/mero-recorder.log` (rotated once per launch).

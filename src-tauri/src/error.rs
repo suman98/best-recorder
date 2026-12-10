@@ -5,7 +5,7 @@ use serde::{Serialize, Serializer};
 pub enum AppError {
     #[error("{0}")]
     Msg(String),
-    #[error("Screen Recording permission is required. Open System Settings → Privacy & Security → Screen & System Audio Recording, enable Mero Recorder, then restart the app.")]
+    #[error("Screen Recording permission is required. Open System Settings → Privacy & Security → Screen & System Audio Recording, enable MyEasyRecorder, then restart the app.")]
     ScreenPermission,
     #[error("Invalid state: {0}")]
     InvalidState(String),

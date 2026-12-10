@@ -13,9 +13,9 @@ const useLibrary = create<{ ids: string[] | null; load: () => Promise<void>; set
   set: (ids) => set({ ids }),
 }));
 
-/** Ask for a picture file and add it to the library. Returns the new id, or null if cancelled. */
+/** Ask for a picture or animated GIF and add it to the library. Returns the new id, or null if cancelled. */
 export async function importBackgroundImage(): Promise<string | null> {
-  const path = await open({ multiple: false, directory: false, filters: [{ name: "Images", extensions: ["jpg", "jpeg", "png", "webp"] }] });
+  const path = await open({ multiple: false, directory: false, filters: [{ name: "Images and GIFs", extensions: ["jpg", "jpeg", "png", "webp", "gif"] }] });
   if (typeof path !== "string") return null;
   const id = await api.importBackground(path);
   const lib = useLibrary.getState();
@@ -81,7 +81,7 @@ export function BackgroundImagePicker({
         type="button"
         onClick={add}
         disabled={busy}
-        title="Add a picture from your computer"
+        title="Add a picture or an animated GIF from your computer"
         aria-label="Add picture"
         className="flex aspect-video flex-col items-center justify-center gap-0.5 rounded-md border border-dashed border-control text-[11px] text-dim transition-colors hover:border-dim hover:bg-raised hover:text-fg disabled:cursor-wait"
       >
@@ -94,7 +94,7 @@ export function BackgroundImagePicker({
             type="button"
             onClick={() => onChange(id)}
             aria-pressed={value === id}
-            aria-label={value === id ? "Selected picture" : "Use this picture"}
+            aria-label={`${value === id ? "Selected" : "Use this"} ${id.endsWith(".gif") ? "GIF" : "picture"}`}
             className={cx(
               "block aspect-video w-full overflow-hidden rounded-md border bg-bg transition-shadow",
               value === id ? "border-accent ring-2 ring-accent/60" : "border-line-strong hover:border-dim",
@@ -102,12 +102,15 @@ export function BackgroundImagePicker({
           >
             <img src={backgroundUrl(dataDir, id)} className="h-full w-full object-cover" draggable={false} alt="" />
           </button>
+          {id.endsWith(".gif") && (
+            <span className="pointer-events-none absolute bottom-0.5 left-0.5 rounded-[3px] bg-black/70 px-1 text-[9px] font-semibold leading-[14px] tracking-wide text-white">GIF</span>
+          )}
           <button
             type="button"
             onClick={() => remove(id)}
             title="Remove from library"
             aria-label="Remove picture"
-            className="absolute -right-1.5 -top-1.5 hidden h-5 w-5 items-center justify-center rounded-full border border-line-strong bg-raised text-dim shadow hover:text-[#ff8a80] focus-visible:flex group-hover:flex"
+            className="absolute -right-1.5 -top-1.5 hidden h-5 w-5 items-center justify-center rounded-full border border-line-strong bg-raised text-dim shadow hover:text-rec-fg focus-visible:flex group-hover:flex"
           >
             <X size={11} strokeWidth={2.5} />
           </button>

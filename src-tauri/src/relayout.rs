@@ -117,13 +117,17 @@ fn draw(
     screen: Option<(&Frame, [f32; 4])>,
     camera: Option<&Frame>,
     laser: &[[f32; 4]],
+    // Seconds into the checkpoint: which frame of an animated background shows.
+    secs: f64,
 ) {
     let screen_input = screen.map(|(f, c)| ScreenInput { frame: f, crop: (c[0] as f64, c[1] as f64, c[2] as f64, c[3] as f64), fit: screen_fit(mode) });
     let effect = layout.camera.background;
     let processed = match (camera, effect) {
         (Some(f), e) if e != CameraBackground::None => {
-            let image = layout.camera.background_image.as_deref().filter(|_| e == CameraBackground::Image).and_then(crate::backgrounds::load);
-            fx.get_or_insert_with(FxProcessor::new).apply(f, e, image.as_deref(), layout.camera.mirror)
+            let image = layout.camera.background_image.as_deref().filter(|_| e == CameraBackground::Image).and_then(|id| crate::backgrounds::load_at(id, secs));
+            let fx = fx.get_or_insert_with(FxProcessor::new);
+            fx.set_blur(layout.camera.background_blur, layout.camera.background_image_blur);
+            fx.apply(f, e, image.as_deref(), layout.camera.mirror)
         }
         _ => None,
     };
@@ -134,7 +138,7 @@ fn draw(
         border_color: parse_hex_bgra(&layout.camera.border_color),
         alpha: processed.is_some() && effect == CameraBackground::Remove,
     });
-    let bg_image = layout.background_image.as_deref().and_then(crate::backgrounds::load);
+    let bg_image = layout.background_image.as_deref().and_then(|id| crate::backgrounds::load_at(id, secs));
     let bg_color = parse_hex_bgra(&layout.background);
     let background = bg_image.as_deref().map_or(Background::Color(bg_color), |i| Background::Image(i, bg_color));
     let placed = screen_input.as_ref().map(|s| (s.crop, s.fit));
@@ -181,7 +185,7 @@ impl RelayoutManager {
         let mut canvas = vec![0u8; (pw * ph * 4) as usize];
         let mut fx = self.fx.lock();
         let laser = c.meta.laser.get(i).map(Vec::as_slice).unwrap_or(&[]);
-        draw(&mut Renderer::new(true), &mut fx, &mut canvas, pw, ph, layout, &scene, c.meta.mode, screen, if has_cam { c.camera.as_ref() } else { None }, laser);
+        draw(&mut Renderer::new(true), &mut fx, &mut canvas, pw, ph, layout, &scene, c.meta.mode, screen, if has_cam { c.camera.as_ref() } else { None }, laser, i as f64 / c.meta.fps.max(1) as f64);
         let jpg = crate::recorder::encode_jpeg(&canvas, pw, ph, 85).ok_or_else(|| AppError::msg("jpeg encode failed"))?;
         Ok(format!("data:image/jpeg;base64,{}", crate::recorder::base64(&jpg)))
     }
@@ -288,7 +292,7 @@ pub(crate) fn render_segment(info: &FfmpegInfo, session_id: &str, segment_id: &s
         let s = if has_screen { screen.as_ref().map(|r| (&r.frame, crop.unwrap())) } else { None };
         let c = if has_cam { camera.as_ref().map(|r| &r.frame) } else { None };
         let laser = meta.laser.get(i).map(Vec::as_slice).unwrap_or(&[]);
-        draw(&mut renderer, &mut fx, &mut canvas, cw, ch, layout, &scene, meta.mode, s, c, laser);
+        draw(&mut renderer, &mut fx, &mut canvas, cw, ch, layout, &scene, meta.mode, s, c, laser, i as f64 / fps as f64);
         if !enc.send(Arc::new(canvas)) {
             break;
         }

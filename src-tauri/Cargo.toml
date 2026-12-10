@@ -1,0 +1,69 @@
+[package]
+name = "mero-recorder"
+version = "0.1.0"
+description = "Mero Recorder — screen, camera and social-format recording studio"
+edition = "2021"
+rust-version = "1.92"
+
+[lib]
+name = "mero_recorder_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+tauri = { version = "2.13", features = ["protocol-asset", "macos-private-api"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+parking_lot = "0.12"
+crossbeam-channel = "0.5"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+log = "0.4"
+env_logger = "0.11"
+fast_image_resize = "6"
+jpeg-encoder = "0.7"
+hound = "3.5"
+cpal = "0.18"
+nokhwa = { version = "0.10.11", features = ["input-native", "output-threaded"] }
+dirs = "6"
+which = "8"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+# Face transformation: MediaPipe face models through a pure-Rust ONNX runtime, vector
+# avatar rendering.
+tract-onnx = "0.23"
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+device_query = "4"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-capture = "2.0.1"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+xcap = "0.9"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-core-foundation = "0.3.2"
+objc2-foundation = "0.3.2"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWindow", "NSResponder", "NSView", "NSButton", "NSControl", "NSEvent"] }
+objc2-core-video = { version = "0.3.2", default-features = false, features = ["std", "CVPixelBuffer", "CVImageBuffer", "CVBuffer", "CVReturn", "CVBase", "objc2"] }
+objc2-vision = { version = "0.3.2", default-features = false, features = ["std", "VNRequest", "VNGeneratePersonSegmentationRequest", "VNRequestHandler", "VNObservation", "VNStatefulRequest", "VNDetectFaceLandmarksRequest", "VNFaceLandmarks", "VNRequestRevisionProviding", "VNTypes", "block2", "objc2-core-video", "objc2-core-foundation"] }
+screencapturekit = { version = "12", features = ["macos_14_0"] }
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+lto = "thin"
+codegen-units = 4

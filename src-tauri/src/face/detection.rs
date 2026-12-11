@@ -146,9 +146,14 @@ pub fn set_resource_dir(dir: PathBuf) {
 pub const DETECTOR_FILE: &str = "face_detector.onnx";
 pub const MESH_FILE: &str = "face_landmark_detector.onnx";
 
-/// Directory holding the MediaPipe models, if installed: `MERO_FACE_MODELS`, the bundle's
-/// resources, or the source tree during development.
+/// Directory holding the MediaPipe face models, if installed: `MERO_FACE_MODELS`, the
+/// bundle's resources, or the source tree during development.
 pub fn models_dir() -> Option<PathBuf> {
+    find_models(&[DETECTOR_FILE, MESH_FILE])
+}
+
+/// The first model directory (same search order as [`models_dir`]) holding all `files`.
+pub fn find_models(files: &[&str]) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(p) = std::env::var("MERO_FACE_MODELS") {
         candidates.push(PathBuf::from(p));
@@ -164,7 +169,7 @@ pub fn models_dir() -> Option<PathBuf> {
         }
     }
     candidates.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("resources").join("face"));
-    candidates.into_iter().find(|d| d.join(DETECTOR_FILE).is_file() && d.join(MESH_FILE).is_file())
+    candidates.into_iter().find(|d| files.iter().all(|f| d.join(f).is_file()))
 }
 
 pub fn vision_supported() -> bool {
@@ -195,7 +200,7 @@ pub fn create_engine(kind: super::TrackingEngine) -> Result<Box<dyn LandmarkEngi
 
 use tract_onnx::prelude::*;
 
-type Plan = std::sync::Arc<TypedRunnableModel>;
+pub(crate) type Plan = std::sync::Arc<TypedRunnableModel>;
 
 const DET_SIZE: usize = 256;
 const MESH_SIZE: usize = 192;
@@ -245,7 +250,7 @@ pub struct MediaPipeEngine {
     cooldown: u32,
 }
 
-fn load_plan(path: &Path, size: usize) -> TractResult<Plan> {
+pub(crate) fn load_plan(path: &Path, size: usize) -> TractResult<Plan> {
     tract_onnx::onnx().model_for_path(path)?.with_input_fact(0, f32::fact([1, 3, size, size]).into())?.into_optimized()?.into_runnable()
 }
 
@@ -264,7 +269,7 @@ fn blazeface_anchors() -> Vec<(f32, f32)> {
     a
 }
 
-fn sigmoid(x: f32) -> f32 {
+pub(crate) fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x.clamp(-100.0, 100.0)).exp())
 }
 
@@ -307,7 +312,7 @@ pub fn sample_square(frame: &Frame, roi: Roi, size: usize, out: &mut Vec<f32>) {
     }
 }
 
-fn plain(v: &TValue) -> TractResult<Vec<f32>> {
+pub(crate) fn plain(v: &TValue) -> TractResult<Vec<f32>> {
     let a = v.to_plain_array_view::<f32>()?;
     Ok(a.as_slice().map(|s| s.to_vec()).unwrap_or_else(|| a.iter().copied().collect()))
 }

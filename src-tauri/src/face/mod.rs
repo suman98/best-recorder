@@ -18,6 +18,7 @@ pub mod avatar;
 pub mod detection;
 pub mod effects;
 pub mod expression;
+pub mod hand_tracking;
 pub mod likeness;
 pub mod pipeline;
 #[cfg(test)]
@@ -157,6 +158,8 @@ pub struct FaceSettings {
     pub engine: TrackingEngine,
     /// Background behind a whole character, for any avatar (overrides its own backdrop).
     pub backdrop: CharacterBackdrop,
+    /// Hand tracking that drives the avatar's arms, hands and fingers.
+    pub hands: hand_tracking::HandSettings,
 }
 
 /// A picture behind the whole character, chosen in the Face panel. With no picture the
@@ -196,6 +199,7 @@ impl Default for FaceSettings {
             privacy_shield: false,
             engine: TrackingEngine::Auto,
             backdrop: CharacterBackdrop::default(),
+            hands: hand_tracking::HandSettings::default(),
         }
     }
 }
@@ -218,7 +222,13 @@ impl FaceSettings {
         e.smooth_skin = c(e.smooth_skin);
         e.enhance = c(e.enhance);
         e.lighting = c(e.lighting);
+        self.hands = self.hands.sanitized();
         self
+    }
+
+    /// Whether hand tracking should run: an avatar is on and its hands are enabled.
+    pub fn wants_hands(&self) -> bool {
+        self.mode.is_avatar() && self.hands.enabled && (self.hands.left || self.hands.right)
     }
 
     /// Whether the face pipeline has any work to do. When false the raw camera is used and

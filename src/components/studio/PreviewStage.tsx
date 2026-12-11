@@ -34,7 +34,10 @@ export function PreviewStage() {
     return () => ro.disconnect();
   }, [width, height]);
 
+  const appHidden = useStudio((s) => s.appHidden);
   useEffect(() => {
+    // No live preview behind a closed window.
+    if (appHidden) return;
     let decoding = false;
     let alive = true;
     const ch = new Channel<ArrayBuffer>();
@@ -72,7 +75,7 @@ export function PreviewStage() {
       alive = false;
       api.stopPreview().catch(() => {});
     };
-  }, [setScreenThumb]);
+  }, [setScreenThumb, appHidden]);
 
   const recording = state === "recording";
   const paused = state === "paused";

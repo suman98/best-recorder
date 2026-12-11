@@ -222,6 +222,7 @@ impl Drop for SegmentEncoder {
 }
 
 fn writer_loop(mut child: Child, stdin: ChildStdin, rx: Receiver<FrameBuf>, expected: usize) -> AppResult<u64> {
+    crate::platform::set_thread_role(crate::platform::ThreadRole::Realtime);
     let mut w = BufWriter::with_capacity(1 << 20, stdin);
     let mut frames = 0u64;
     let mut write_err = None;

@@ -39,6 +39,8 @@ mod tracks;
 
 #[cfg(test)]
 mod pipeline_tests;
+#[cfg(test)]
+mod perf_bench;
 
 use std::sync::Arc;
 use tauri::Manager;
@@ -86,6 +88,10 @@ pub fn run() {
                 let bg_flag = storage::base_dir().join("camerabgtest.flag");
                 if bg_flag.exists() && std::fs::remove_file(&bg_flag).is_ok() {
                     selftest::camera_bg_check(engine.clone());
+                }
+                let perf_flag = storage::base_dir().join("perftest.flag");
+                if perf_flag.exists() && std::fs::remove_file(&perf_flag).is_ok() {
+                    selftest::perf_check(engine.clone());
                 }
                 let laser_flag = storage::base_dir().join("lasertest.flag");
                 if laser_flag.exists() && std::fs::remove_file(&laser_flag).is_ok() {
@@ -175,6 +181,23 @@ fn close_main(app: &tauri::AppHandle) {
     let Some(win) = app.get_webview_window("main") else { return };
     #[cfg(target_os = "macos")]
     {
+        use tauri::Emitter;
+        let _ = app.emit("app://visibility", false);
+        // Let go of the camera, microphone and screen while nobody can see the window. A
+        // recording keeps them; they are released when it finishes, if still closed.
+        if let Some(engine) = app.try_state::<Arc<recorder::Engine>>() {
+            let engine = engine.inner().clone();
+            let w = win.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                while engine.is_capturing() && !w.is_visible().unwrap_or(true) {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
+                if !w.is_visible().unwrap_or(true) {
+                    engine.suspend_sources();
+                }
+            });
+        }
         if win.is_fullscreen().unwrap_or(false) {
             // Hiding a full-screen window leaves an empty Space behind: leave full screen first.
             let _ = win.set_fullscreen(false);
@@ -218,6 +241,16 @@ fn show_main(app: &tauri::AppHandle) {
         let _ = win.show();
         let _ = win.unminimize();
         let _ = win.set_focus();
+    }
+    use tauri::Emitter;
+    let _ = app.emit("app://visibility", true);
+    if let Some(engine) = app.try_state::<Arc<recorder::Engine>>() {
+        let engine = engine.inner().clone();
+        std::thread::spawn(move || {
+            if let Err(e) = engine.resume_sources() {
+                log::warn!("reopening capture devices failed: {e}");
+            }
+        });
     }
 }
 

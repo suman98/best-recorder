@@ -4,6 +4,7 @@ import { sessionFileUrl } from "../../lib/api";
 import type { SessionManifest } from "../../lib/types";
 import { formatClock, cx } from "../../lib/format";
 import { IconButton } from "../ui";
+import { useStudio } from "../../store/studio";
 
 interface Clip {
   id: string;
@@ -104,6 +105,14 @@ export const SequencePlayer = forwardRef<PlayerHandle, { session: SessionManifes
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
   }, [playing, idx, clips, load, total]);
+
+  // Closing the window pauses playback.
+  const appHidden = useStudio((s) => s.appHidden);
+  useEffect(() => {
+    if (!appHidden) return;
+    video.current?.pause();
+    setPlaying(false);
+  }, [appHidden]);
 
   const toggle = () => {
     const v = video.current;

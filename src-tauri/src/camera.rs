@@ -156,6 +156,7 @@ fn capture_loop(
     error: Arc<Mutex<Option<String>>>,
     stop: Arc<AtomicBool>,
 ) {
+    crate::platform::set_thread_role(crate::platform::ThreadRole::Capture);
     if !ensure_authorized() {
         *error.lock() = Some("Camera access was denied. Enable it in System Settings → Privacy & Security → Camera.".into());
         status.store(3, Ordering::Relaxed);
@@ -178,15 +179,9 @@ fn capture_loop(
         let mut logged = false;
         while !stop.load(Ordering::Relaxed) {
             match cam.frame() {
-                Ok(buf) => match buf.decode_image::<RgbAFormat>() {
-                    Ok(img) => {
+                Ok(buf) => match to_bgra(&buf) {
+                    Ok((w, h, data)) => {
                         failures = 0;
-                        let (w, h) = img.dimensions();
-                        let mut data = img.into_raw();
-                        for px in data.chunks_exact_mut(4) {
-                            px.swap(0, 2);
-                            px[3] = 255;
-                        }
                         if !logged {
                             logged = true;
                             log::info!("camera: first frame {w}x{h}");
@@ -220,6 +215,61 @@ fn capture_loop(
     }
 }
 
+/// A camera frame as BGRA. YUYV, what most webcams deliver, is converted directly; other
+/// formats go through nokhwa's decoder.
+fn to_bgra(buf: &nokhwa::Buffer) -> Result<(u32, u32, Vec<u8>), String> {
+    let res = buf.resolution();
+    let (w, h) = (res.width(), res.height());
+    if buf.source_frame_format() == FrameFormat::YUYV && buf.buffer().len() == (w * h * 2) as usize {
+        let mut out = Vec::new();
+        yuyv_to_bgra(buf.buffer(), &mut out);
+        return Ok((w, h, out));
+    }
+    let img = buf.decode_image::<RgbAFormat>().map_err(|e| e.to_string())?;
+    let (w, h) = img.dimensions();
+    let mut data = img.into_raw();
+    for px in data.chunks_exact_mut(4) {
+        px.swap(0, 2);
+        px[3] = 255;
+    }
+    Ok((w, h, data))
+}
+
+/// YUYV 4:2:2 (Y0 U Y1 V) to BGRA with BT.601 limited-range math, identical to nokhwa's
+/// decoder but about four times faster: plain slices instead of a per-byte iterator, written
+/// straight in BGRA order, split over a few threads.
+pub fn yuyv_to_bgra(src: &[u8], out: &mut Vec<u8>) {
+    let pairs = src.len() / 4;
+    out.resize(pairs * 8, 0);
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 4);
+    let per = pairs.div_ceil(threads).max(1);
+    std::thread::scope(|sc| {
+        for (s, d) in src.chunks(per * 4).zip(out.chunks_mut(per * 8)) {
+            sc.spawn(move || yuyv_band(s, d));
+        }
+    });
+}
+
+#[inline]
+fn yuyv_band(src: &[u8], dst: &mut [u8]) {
+    #[inline(always)]
+    fn px(c: i32, rd: i32, gd: i32, bd: i32, out: &mut [u8]) {
+        out[0] = ((c + bd) >> 8).clamp(0, 255) as u8;
+        out[1] = ((c + gd) >> 8).clamp(0, 255) as u8;
+        out[2] = ((c + rd) >> 8).clamp(0, 255) as u8;
+        out[3] = 255;
+    }
+    for (s, d) in src.chunks_exact(4).zip(dst.chunks_exact_mut(8)) {
+        let (y0, u, y1, v) = (s[0] as i32, s[1] as i32 - 128, s[2] as i32, s[3] as i32 - 128);
+        let rd = 409 * v + 128;
+        let gd = -100 * u - 208 * v + 128;
+        let bd = 516 * u + 128;
+        let (a, b) = d.split_at_mut(4);
+        px((y0 - 16) * 298, rd, gd, bd, a);
+        px((y1 - 16) * 298, rd, gd, bd, b);
+    }
+}
+
 fn sleep_unless(stop: &AtomicBool, d: Duration) {
     let steps = (d.as_millis() / 50).max(1);
     for _ in 0..steps {
@@ -227,5 +277,28 @@ fn sleep_unless(stop: &AtomicBool, d: Duration) {
             return;
         }
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The fast converter must match nokhwa's decoder exactly (same colors as before).
+    #[test]
+    fn yuyv_matches_nokhwa() {
+        let (w, h) = (64u32, 8u32);
+        let mut seed = 7u32;
+        let src: Vec<u8> = (0..w * h * 2)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 24) as u8
+            })
+            .collect();
+        let rgba = nokhwa::utils::yuyv422_to_rgb(&src, true).unwrap();
+        let mut bgra = Vec::new();
+        super::yuyv_to_bgra(&src, &mut bgra);
+        assert_eq!(rgba.len(), bgra.len());
+        for (a, b) in rgba.chunks_exact(4).zip(bgra.chunks_exact(4)) {
+            assert_eq!([a[2], a[1], a[0], 255], [b[0], b[1], b[2], b[3]]);
+        }
     }
 }

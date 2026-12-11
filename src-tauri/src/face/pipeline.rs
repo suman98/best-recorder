@@ -11,10 +11,15 @@
 //!   instead, unless the privacy shield is on, in which case the real camera never appears
 //!   while an avatar mode is selected.
 //! * The tracker loads its models on a background thread; nothing here blocks for long.
+//! * With an avatar on, hand tracking runs on its own thread at the same time as face
+//!   tracking; its newest result drives the avatar's arms, hands and fingers (see
+//!   [`super::hand_tracking`]). If it is slow or fails, the avatar keeps going with resting arms.
 
 use super::avatar::{self, Avatar, AvatarPose, AvatarRenderer, RenderOptions};
 use super::effects::{overlay_on_frame, EffectParams, EffectsProcessor};
 use super::expression::Expression;
+use super::hand_tracking::hand_animation::{AnimInput, ArmRig, HandAnimator};
+use super::hand_tracking::{hand_detection, EngineFactory, HandWorker, HandsFrame, HandsState, HandsStatus};
 use super::tracking::{FaceTracker, TrackedFace};
 use super::{smoothstep, AvatarPlacement, FaceMode, FaceSettings, TrackingEngine, Vec2};
 use crate::frame::Frame;
@@ -30,6 +35,13 @@ const HOLD: f32 = 0.6;
 const TO_IDLE: f32 = 0.8;
 /// Cross-fade length for mode / avatar / fallback switches.
 const FADE: f32 = 0.28;
+/// After face tracking, how much longer to wait for this frame's hands, and the latest that
+/// wait may end after the frame started. Past either the newest earlier result is used
+/// (extrapolated), so slow hand tracking never holds the camera back.
+const HAND_GRACE: Duration = Duration::from_millis(8);
+const HAND_BUDGET: Duration = Duration::from_millis(30);
+/// A failed hand tracker is retried after this long.
+const HAND_RETRY: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -88,6 +100,7 @@ pub struct FaceStatus {
     pub pitch: f32,
     pub roll: f32,
     pub calibrated: bool,
+    pub hands: HandsStatus,
 }
 
 /// State shared between the UI commands and the pipeline thread.
@@ -175,6 +188,12 @@ pub struct FacePipeline {
     /// Last face (for the idle drift) and whether one was ever seen.
     last_face: Option<TrackedFace>,
     calibrated: bool,
+    /// Hand tracking (started the first time an avatar wants hands).
+    hands: Option<HandWorker>,
+    hand_engine: fn() -> EngineFactory,
+    animator: HandAnimator,
+    frame_seq: u64,
+    hands_on: bool,
     // stats
     frames: u32,
     window: Instant,
@@ -227,6 +246,11 @@ impl FacePipeline {
             size_ref: 0.0,
             last_face: None,
             calibrated: false,
+            hands: None,
+            hand_engine: || Box::new(hand_detection::create_engine),
+            animator: HandAnimator::new(),
+            frame_seq: 0,
+            hands_on: false,
             frames: 0,
             window: now,
             fps: 0.0,
@@ -238,12 +262,23 @@ impl FacePipeline {
         &self.shared
     }
 
+    /// Use another hand-tracking engine (tests).
+    #[cfg(test)]
+    pub fn set_hand_engine(&mut self, f: fn() -> EngineFactory) {
+        self.hand_engine = f;
+        self.hands = None;
+    }
+
     /// The camera went away or face processing was switched off: forget the face (the
     /// tracker and its loaded models are kept).
     pub fn reset(&mut self) {
         if let TrackerSlot::Ready(t) = &mut self.tracker {
             t.reset();
         }
+        if let Some(w) = &self.hands {
+            w.reset();
+        }
+        self.animator.reset();
         self.last_face = None;
         self.last_out = None;
         self.fade = None;
@@ -291,6 +326,30 @@ impl FacePipeline {
         }
     }
 
+    /// Start (or restart, after a failure) hand tracking and hand it this frame. Returns the
+    /// frame's number when the hands should be read back.
+    fn submit_hands(&mut self, frame: &Frame, s: &FaceSettings) -> Option<u64> {
+        let wanted = s.wants_hands();
+        if wanted != self.hands_on {
+            // Switched on or off: start from resting arms, forget old hands.
+            self.hands_on = wanted;
+            self.animator.reset();
+            if let Some(w) = &self.hands {
+                w.reset();
+            }
+        }
+        if !wanted {
+            return None;
+        }
+        let stale = self.hands.as_ref().is_some_and(|w| w.state() == HandsState::Unavailable && w.started.elapsed() > HAND_RETRY);
+        if self.hands.is_none() || stale {
+            self.hands = Some(HandWorker::with_factory((self.hand_engine)()));
+        }
+        self.frame_seq += 1;
+        self.hands.as_ref()?.submit(frame, self.frame_seq, &s.hands);
+        Some(self.frame_seq)
+    }
+
     fn avatar_for(&mut self, s: &FaceSettings) -> Avatar {
         let default_id = match s.mode {
             FaceMode::Anime => "preset:sakura",
@@ -316,6 +375,9 @@ impl FacePipeline {
         let dt = self.last_time.map(|t| now.duration_since(t).as_secs_f32()).unwrap_or(1.0 / 30.0).clamp(0.0, 0.5);
         self.last_time = Some(now);
         let (w, h) = (frame.width, frame.height);
+
+        // ---- hands start first, on their own thread, while the face is tracked here
+        let hand_seq = self.submit_hands(frame, s);
 
         // ---- tracking
         let mut status_track = TrackState::Off;
@@ -355,6 +417,10 @@ impl FacePipeline {
             self.last_face = Some(f.clone());
         }
         let tracking_unavailable = matches!(status_track, TrackState::Unavailable | TrackState::Loading);
+        let hands_frame: Option<HandsFrame> = match (hand_seq, &self.hands) {
+            (Some(seq), Some(worker)) => Some(worker.wait(seq, (now + HAND_BUDGET).min(Instant::now() + HAND_GRACE))),
+            _ => None,
+        };
 
         // ---- render
         let r0 = Instant::now();
@@ -390,7 +456,26 @@ impl FacePipeline {
                 };
                 let opts = RenderOptions { placement, outlines: s.effects.outlines, overlays: s.effects.animated_expressions, mirror, time };
                 let cam = if placement == AvatarPlacement::Face { Some(camera_bg.as_ref().unwrap_or(frame)) } else { None };
-                let rendered = self.renderer.render(&a, pose, expr, &opts, w, h, cam);
+                let arms = hands_frame.as_ref().map(|hf| {
+                    // The real head, for where the hands are relative to it and how far away.
+                    let face = tracked.as_ref().filter(|f| f.lost_for == 0.0).or(self.last_face.as_ref()).map(|f| (f.pose.center, f.pose.size / f.pose.pitch.cos().max(0.6) / 1.62 * 1.1));
+                    let lag = hf.captured_at.map_or(0.0, |c| frame.captured_at.saturating_duration_since(c).as_secs_f32());
+                    let rig = ArmRig::for_avatar(&a);
+                    self.animator.update(&AnimInput {
+                        hands: &hf.hands,
+                        face,
+                        frame: (w, h),
+                        placement,
+                        head: (pose.center, pose.radius),
+                        head_angles: (pose.yaw, pose.pitch, pose.roll),
+                        rig: &rig,
+                        settings: &s.hands,
+                        dt,
+                        time,
+                        lag,
+                    })
+                });
+                let rendered = self.renderer.render_with_hands(&a, pose, expr, &opts, arms.as_ref(), w, h, cam);
                 let id = a.id.clone();
                 match rendered {
                     Some((f, cov)) => (Shown::Avatar(id, placement), Some((f, Some(cov), placement == AvatarPlacement::Character))),
@@ -482,6 +567,10 @@ impl FacePipeline {
                 pitch: face.map_or(0.0, |f| f.pose.pitch.to_degrees()),
                 roll: face.map_or(0.0, |f| f.pose.roll.to_degrees()),
                 calibrated: self.calibrated,
+                hands: match (&hands_frame, &self.hands) {
+                    (Some(hf), Some(worker)) => HandsStatus::from_worker(worker, hf),
+                    _ => HandsStatus::default(),
+                },
             };
         }
 
@@ -603,7 +692,31 @@ mod tests {
         let flag = Arc::new(AtomicBool::new(present));
         let mut p = FacePipeline::new(FaceShared::new());
         p.tracker = TrackerSlot::Ready(FaceTracker::with_engine(Box::new(Scripted { present: flag.clone() }), TrackingEngine::Auto));
+        // No hand models in unit tests: hands run but find nothing to load.
+        p.set_hand_engine(|| Box::new(|| Err("no hand models in tests".to_string())));
         (p, flag)
+    }
+
+    /// A hand engine that always sees the subject's right hand raised beside the head (on
+    /// the image left of the 640×480 synthetic face).
+    fn raised_right_hand() -> EngineFactory {
+        use crate::face::hand_tracking::tests_support::{observation, Scripted as Hands};
+        use crate::face::hand_tracking::HandEngine;
+        Box::new(|| Ok(Box::new(Hands(Arc::new(Mutex::new(vec![observation(Vec2::new(170.0, 250.0), 70.0, 0.95)])))) as Box<dyn HandEngine>))
+    }
+
+    /// Pixels in the frame's upper-left area (beside the avatar's head, where only the
+    /// backdrop shows unless an arm is raised) that differ between two frames.
+    fn upper_left_changes(a: &Frame, b: &Frame) -> usize {
+        let mut n = 0;
+        for y in 0..320u32 {
+            for x in 0..235u32 {
+                let i = ((y * a.width + x) * 4) as usize;
+                let d: i32 = (0..3).map(|c| (a.data[i + c] as i32 - b.data[i + c] as i32).abs()).sum();
+                n += (d > 60) as usize;
+            }
+        }
+        n
     }
 
     fn cam(w: u32, h: u32, v: u8) -> Frame {
@@ -679,6 +792,65 @@ mod tests {
         let f = Frame::new(160, 120, d);
         assert!(matches!(p.process(&f, &s, false), FaceOutput::Processed { .. }));
         assert_eq!(p.shared.status().showing, Showing::Effects);
+    }
+
+    #[test]
+    fn a_tracked_hand_raises_the_avatars_arm() {
+        let f = cam(640, 480, 60);
+        let run = |enabled: bool| {
+            let (mut p, _) = pipeline(true);
+            p.set_hand_engine(raised_right_hand);
+            let mut s = FaceSettings { mode: FaceMode::Character, ..Default::default() };
+            s.hands.enabled = enabled;
+            let mut last = None;
+            for _ in 0..24 {
+                std::thread::sleep(Duration::from_millis(12));
+                if let FaceOutput::Processed { frame, .. } = p.process(&f, &s, false) {
+                    last = Some(frame);
+                }
+            }
+            (last.expect("avatar frames"), p.shared.status())
+        };
+        let (with_hands, st) = run(true);
+        assert_eq!(st.hands.state, HandsState::Tracking);
+        assert_eq!(st.hands.engine.as_deref(), Some("scripted hands"));
+        let right = st.hands.right.expect("right hand reported");
+        assert_eq!(right.fingers, 5, "open hand: {right:?}");
+        assert!(st.hands.left.is_none());
+        let (without, st) = run(false);
+        assert_eq!(st.hands.state, HandsState::Off);
+        if let Some(dir) = std::env::var_os("MERO_FACE_PREVIEW_OUT") {
+            for (name, f) in [("pipeline-hands.png", &with_hands), ("pipeline-nohands.png", &without)] {
+                let rgba: Vec<u8> = f.data.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+                let mut png = Vec::new();
+                use image::ImageEncoder;
+                image::codecs::png::PngEncoder::new(&mut png).write_image(&rgba, f.width, f.height, image::ExtendedColorType::Rgba8).unwrap();
+                std::fs::write(std::path::Path::new(&dir).join(name), png).unwrap();
+            }
+        }
+        let changed = upper_left_changes(&with_hands, &without);
+        assert!(changed > 1500, "the avatar's right arm and hand go up beside its head ({changed} px changed)");
+    }
+
+    #[test]
+    fn hand_tracking_failure_keeps_the_avatar_running() {
+        let (mut p, _) = pipeline(true);
+        let s = FaceSettings { mode: FaceMode::Avatar3d, placement: AvatarPlacement::Character, ..Default::default() };
+        let f = cam(160, 120, 90);
+        let t = Instant::now();
+        for _ in 0..5 {
+            assert!(matches!(p.process(&f, &s, false), FaceOutput::Processed { .. }));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(t.elapsed() < Duration::from_secs(3), "never blocks on the failed hand tracker");
+        let st = p.shared.status();
+        assert_eq!(st.showing, Showing::Avatar);
+        assert_eq!(st.hands.state, HandsState::Unavailable);
+        assert!(st.hands.error.is_some());
+        // Hands off: the status says so.
+        let off = FaceSettings { hands: crate::face::hand_tracking::HandSettings { enabled: false, ..Default::default() }, ..s };
+        let _ = p.process(&f, &off, false);
+        assert_eq!(p.shared.status().hands.state, HandsState::Off);
     }
 
     #[test]

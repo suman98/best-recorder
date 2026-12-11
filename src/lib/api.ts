@@ -88,6 +88,8 @@ export const events = {
   relayoutProgress: (cb: (p: RelayoutProgress) => void) => listen<RelayoutProgress>("relayout://progress", (e) => cb(e.payload)),
   ready: (cb: () => void) => listen("app://ready", () => cb()),
   miniChanged: (cb: (on: boolean) => void) => listen<boolean>("mini://changed", (e) => cb(e.payload)),
+  /** The main window was closed (false) or brought back from the Dock (true). */
+  appVisibility: (cb: (visible: boolean) => void) => listen<boolean>("app://visibility", (e) => cb(e.payload)),
 };
 
 export type { UnlistenFn };

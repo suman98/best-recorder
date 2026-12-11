@@ -68,10 +68,15 @@ struct Job {
     camera: Option<Arc<Frame>>,
     laser: Vec<[f32; 4]>,
     count: u32,
+    /// Only repeats the previous frame's pictures and metadata.
+    repeat: bool,
 }
 
 pub struct TrackWriter {
     tx: Option<Sender<Job>>,
+    /// Frames whose job could not be queued (the writer was behind); added to the next job,
+    /// which repeats its picture, so the tracks stay frame-aligned with the composite.
+    backlog: std::sync::atomic::AtomicU32,
     handle: Option<JoinHandle<AppResult<TrackMeta>>>,
 }
 
@@ -109,6 +114,7 @@ impl TrackWriter {
         let (mode, fps) = (spec.mode, spec.fps);
         let (tx, rx) = bounded::<Job>(3);
         let handle = std::thread::Builder::new().name("tracks".into()).spawn(move || {
+            crate::platform::set_thread_role(crate::platform::ThreadRole::Capture);
             let mut meta = TrackMeta {
                 mode,
                 fps,
@@ -123,13 +129,14 @@ impl TrackWriter {
             let mut last_screen: Option<FrameBuf> = None;
             let mut last_camera: Option<FrameBuf> = None;
             let mut ok = true;
+            let (mut prev_crop, mut prev_cam, mut prev_laser) = (None, 0u8, Vec::new());
             for job in rx.iter() {
                 if !ok {
                     continue; // drain so the compositor never blocks on a dead writer
                 }
-                let mut crop = None;
+                let mut crop = if job.repeat { prev_crop } else { None };
                 if let Some((tf, enc)) = &screen {
-                    if let Some(f) = &job.screen {
+                    if let Some(f) = job.screen.as_ref().filter(|_| !job.repeat) {
                         let (buf, c) = fit_into(&mut resizer, f, tf.width, tf.height, job.crop);
                         last_screen = Some(Arc::new(buf));
                         crop = Some(c);
@@ -139,9 +146,9 @@ impl TrackWriter {
                         ok &= enc.send(buf.clone());
                     }
                 }
-                let mut cam_present = 0u8;
+                let mut cam_present = if job.repeat { prev_cam } else { 0u8 };
                 if let Some((tf, enc)) = &camera {
-                    if let Some(f) = &job.camera {
+                    if let Some(f) = job.camera.as_ref().filter(|_| !job.repeat) {
                         last_camera = Some(Arc::new(stretch(&mut resizer, f, tf.width, tf.height)));
                         cam_present = 1;
                     }
@@ -150,11 +157,13 @@ impl TrackWriter {
                         ok &= enc.send(buf.clone());
                     }
                 }
+                let laser = if job.repeat { prev_laser.clone() } else { job.laser };
                 for _ in 0..job.count {
                     meta.crops.push(crop);
                     meta.camera_present.push(cam_present);
-                    meta.laser.push(job.laser.clone());
+                    meta.laser.push(laser.clone());
                 }
+                (prev_crop, prev_cam, prev_laser) = (crop, cam_present, laser);
                 meta.frames += job.count as u64;
             }
             let mut err = None;
@@ -174,19 +183,32 @@ impl TrackWriter {
             std::fs::rename(&tmp, &meta_path)?;
             Ok(meta)
         })?;
-        Ok(Self { tx: Some(tx), handle: Some(handle) })
+        Ok(Self { tx: Some(tx), backlog: Default::default(), handle: Some(handle) })
     }
 
-    /// Queue the sources behind `count` composited frames. Blocks briefly under backpressure
-    /// so the tracks stay frame-aligned with the composite.
+    /// Queue the sources behind `count` composited frames. Never blocks the compositor: when
+    /// the writer is behind, the frames are carried over to the next push (which then holds
+    /// its picture a little longer in the tracks only). False once the writer has stopped.
     pub fn push(&self, screen: Option<Arc<Frame>>, crop: (f64, f64, f64, f64), camera: Option<Arc<Frame>>, laser: Vec<[f32; 4]>, count: u32) -> bool {
-        match &self.tx {
-            Some(tx) => tx.send(Job { screen, crop, camera, laser, count }).is_ok(),
-            None => false,
+        use std::sync::atomic::Ordering;
+        let Some(tx) = &self.tx else { return false };
+        let count = count + self.backlog.swap(0, Ordering::Relaxed);
+        match tx.try_send(Job { screen, crop, camera, laser, count, repeat: false }) {
+            Ok(()) => true,
+            Err(crossbeam_channel::TrySendError::Full(job)) => {
+                self.backlog.fetch_add(job.count, Ordering::Relaxed);
+                true
+            }
+            Err(crossbeam_channel::TrySendError::Disconnected(_)) => false,
         }
     }
 
     pub fn finish(mut self) -> AppResult<TrackMeta> {
+        // Frames still owed to the tracks: repeat the last picture so the lengths match.
+        let owed = self.backlog.swap(0, std::sync::atomic::Ordering::Relaxed);
+        if let (Some(tx), true) = (&self.tx, owed > 0) {
+            let _ = tx.send(Job { screen: None, crop: (0.0, 0.0, 0.0, 0.0), camera: None, laser: Vec::new(), count: owed, repeat: true });
+        }
         drop(self.tx.take());
         match self.handle.take() {
             Some(h) => h.join().map_err(|_| AppError::msg("track writer panicked"))?,

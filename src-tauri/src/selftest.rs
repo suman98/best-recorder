@@ -624,7 +624,13 @@ fn face_inner(engine: &Arc<Engine>, log: &dyn Fn(String)) -> Result<(), String> 
     let info = engine.ffmpeg().ok_or("ffmpeg missing")?;
     sleep(4000);
     let camera = crate::camera::list().unwrap_or_default().into_iter().next().ok_or("no camera")?;
-    log(format!("camera {:?}; mediapipe models {:?}; vision {}", camera.name, crate::face::detection::models_dir(), crate::face::detection::vision_supported()));
+    log(format!(
+        "camera {:?}; mediapipe models {:?}; hand models {:?}; vision {}",
+        camera.name,
+        crate::face::detection::models_dir(),
+        crate::face::hand_tracking::hand_detection::models_dir(),
+        crate::face::detection::vision_supported()
+    ));
     let cfg = StudioConfig {
         mode: RecordingMode::Camera,
         screen: None,
@@ -668,7 +674,7 @@ fn face_inner(engine: &Arc<Engine>, log: &dyn Fn(String)) -> Result<(), String> 
         let tracking_ok = !s.needs_tracking() || !matches!(st.tracking, crate::face::pipeline::TrackState::Unavailable | crate::face::pipeline::TrackState::Loading);
         ok &= keeps_up && tracking_ok;
         log(format!(
-            "{name}: engine {:?} tracking {:?} showing {:?} {:.1} fps track {:.1} ms render {:.1} ms conf {:.2} yaw {:.0} pitch {:.0} mood {:?} err {:?} ok={}",
+            "{name}: engine {:?} tracking {:?} showing {:?} {:.1} fps track {:.1} ms render {:.1} ms conf {:.2} yaw {:.0} pitch {:.0} mood {:?} err {:?} hands {:?} {:.1} fps {:.1} ms L {:?} R {:?} err {:?} ok={}",
             st.engine,
             st.tracking,
             st.showing,
@@ -680,6 +686,12 @@ fn face_inner(engine: &Arc<Engine>, log: &dyn Fn(String)) -> Result<(), String> 
             st.pitch,
             st.expression.map(|e| e.mood),
             st.error,
+            st.hands.state,
+            st.hands.fps,
+            st.hands.track_ms,
+            st.hands.left.as_ref().map(|h| (h.gesture, h.fingers)),
+            st.hands.right.as_ref().map(|h| (h.gesture, h.fingers)),
+            st.hands.error,
             keeps_up && tracking_ok
         ));
         marks.push((name.to_string(), at + 2.2));
@@ -782,6 +794,58 @@ fn camera_bg_inner(engine: &Arc<Engine>, log: &dyn Fn(String)) -> Result<(), Str
         let out = storage::exports_dir().join(format!("bgtest-{name}.png"));
         let r = encoder::command(&info.ffmpeg).args(["-v", "error", "-y", "-ss", &format!("{at:.2}"), "-i"]).arg(&file).args(["-frames:v", "1"]).arg(&out).output();
         log(format!("still {name} at {at:.1}s -> {} {}", out.display(), r.map(|o| o.status.success()).unwrap_or(false)));
+    }
+    let _ = storage::delete_session(&sid);
+    Ok(())
+}
+
+/// Recording smoothness on the real devices: 20 s of screen + camera + mic at 1080p30 with
+/// source tracks, as most recordings are made. The compositor logs its timing when the
+/// recording stops; this logs the frame and duplicate counts. Trigger with `perftest.flag`.
+pub fn perf_check(engine: Arc<Engine>) {
+    let log = |m: String| log::info!("PERFTEST {m}");
+    match perf_inner(&engine, &log) {
+        Ok(()) => log("done".into()),
+        Err(e) => log(format!("FAIL {e}")),
+    }
+}
+
+fn perf_inner(engine: &Arc<Engine>, log: &dyn Fn(String)) -> Result<(), String> {
+    let t = Instant::now();
+    while engine.ffmpeg().is_none() && t.elapsed() < Duration::from_secs(20) {
+        sleep(200);
+    }
+    engine.ffmpeg().ok_or("ffmpeg missing")?;
+    sleep(4000);
+    let display = capture::list_displays().map_err(|e| e.to_string())?.into_iter().next().ok_or("no display")?;
+    let camera = crate::camera::list().unwrap_or_default().into_iter().next();
+    let cfg = StudioConfig {
+        mode: RecordingMode::Screen,
+        screen: Some(capture::CaptureTarget::Display { display_id: display.id }),
+        camera_id: camera.as_ref().map(|c| c.id.clone()),
+        camera_resolution: 1080,
+        mic_enabled: !crate::audio::list_inputs().is_empty(),
+        editable_tracks: true,
+        width: 1920,
+        height: 1080,
+        fps: 30,
+        ..Default::default()
+    };
+    engine.configure(cfg).map_err(|e| e.to_string())?;
+    engine.set_layout(Layout { kind: LayoutKind::Pip, ..Default::default() }, false);
+    sleep(3000);
+    let st = engine.sources_status();
+    log(format!("screen active {} camera active {} mic active {}", st.screen.active, st.camera.active, st.microphone.active));
+    engine.start().map_err(|e| e.to_string())?;
+    sleep(20_000);
+    let st = engine.stop().map_err(|e| e.to_string())?;
+    if !wait_state(engine, RecorderState::Completed, 30) {
+        return Err("session did not complete".into());
+    }
+    let sid = st.session_id.ok_or("no session id")?;
+    let m = storage::read_session(&sid).map_err(|e| e.to_string())?;
+    if let Some(seg) = m.segments.first() {
+        log(format!("checkpoint {:.2}s {:?}", seg.duration, seg.status));
     }
     let _ = storage::delete_session(&sid);
     Ok(())

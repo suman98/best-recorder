@@ -176,6 +176,11 @@ impl Renderer {
             return false;
         };
         let (cx, cy, cwid, chei) = clamp_crop(crop, frame.width as f64, frame.height as f64);
+        // Nothing to scale (a source already captured at the size it is shown): copy.
+        if (cx, cy) == (0.0, 0.0) && (cwid, chei) == (frame.width as f64, frame.height as f64) && (w, h) == (frame.width, frame.height) {
+            self.scratch.copy_from_slice(&frame.data[..need]);
+            return true;
+        }
         let opts = fr::ResizeOptions::new().resize_alg(self.quality).use_alpha(false).crop(cx, cy, cwid, chei);
         self.resizer.resize(&src, &mut dst, &opts).is_ok()
     }
@@ -436,6 +441,13 @@ pub fn blit(
             if opaque && !mirror && !src_alpha {
                 let s0 = (y * sw + mid_start) * 4;
                 dst_row[d0..d0 + len * 4].copy_from_slice(&src[s0..s0 + len * 4]);
+            } else if opaque && !src_alpha {
+                // Mirrored copy (the usual webcam case): the source row read backwards.
+                let s_end = (y * sw + (sw - mid_start)) * 4;
+                let s_row = &src[s_end - len * 4..s_end];
+                for (d, s) in dst_row[d0..d0 + len * 4].chunks_exact_mut(4).zip(s_row.chunks_exact(4).rev()) {
+                    d.copy_from_slice(s);
+                }
             } else {
                 for (k, x) in (mid_start..mid_end).enumerate() {
                     let c = src_px(x, y);
@@ -613,6 +625,29 @@ mod tests {
 mod bench {
     use super::super::layout::*;
     use super::*;
+
+    /// The mirrored fast path must flip every row exactly, including partly clipped ones.
+    #[test]
+    fn mirrored_blit_flips_rows() {
+        let (sw, sh) = (40usize, 20usize);
+        let src: Vec<u8> = (0..sw * sh).flat_map(|i| [(i % 251) as u8, (i / 7 % 251) as u8, (i % 13) as u8, 255]).collect();
+        for ox in [0i32, -5, 30] {
+            let (dw, dh) = (60usize, 30usize);
+            let mut dst = vec![0u8; dw * dh * 4];
+            blit(&mut dst, dw, dh, &src, sw, sh, ox, 3, 0.0, 0.0, [0; 4], 1.0, true, false);
+            for y in 0..sh {
+                for x in 0..sw {
+                    let dx = ox + x as i32;
+                    if dx < 0 || dx as usize >= dw {
+                        continue;
+                    }
+                    let d = ((y + 3) * dw + dx as usize) * 4;
+                    let s = (y * sw + (sw - 1 - x)) * 4;
+                    assert_eq!(&dst[d..d + 4], &src[s..s + 4], "ox {ox} x {x} y {y}");
+                }
+            }
+        }
+    }
 
     /// `cargo test --release render_bench -- --ignored --nocapture`
     #[test]

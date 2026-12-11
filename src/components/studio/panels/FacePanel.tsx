@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { Box, Cat, Crosshair, Download, Loader2, Palette, Pencil, Plus, Power, ScanFace, ShieldCheck, Sparkles, Trash2, Upload, UserRound, Wand } from "lucide-react";
+import { Box, Cat, Crosshair, Download, Hand, HandMetal, Loader2, Palette, Pencil, Plus, Power, ScanFace, ShieldCheck, Sparkles, Trash2, Upload, UserRound, Wand } from "lucide-react";
 import { useStudio } from "../../../store/studio";
 import { api, errorText } from "../../../lib/api";
 import {
@@ -10,13 +10,16 @@ import {
   defaultFaceEffects,
   faceActive,
   faceModes,
+  gestureLabel,
+  handsStateLabel,
+  handStyles,
   isAvatarMode,
   moodLabel,
   needsTracking,
   trackLabel,
   type EffectKey,
 } from "../../../lib/face";
-import type { Avatar, FaceMode, FaceSettings, FaceStatus, TrackingEngine } from "../../../lib/types";
+import type { Avatar, FaceMode, FaceSettings, FaceStatus, HandReadout, HandSettings, HandsStatus, TrackingEngine } from "../../../lib/types";
 import { Banner, Button, Field, Section, Segmented, Select, Slider, Switch } from "../../ui";
 import { cx } from "../../../lib/format";
 import { AvatarEditor } from "./AvatarEditor";
@@ -181,6 +184,8 @@ export function FacePanel() {
         )}
       </Section>
 
+      {avatarMode && <HandsSection face={face} setFace={setFace} status={status?.hands ?? null} modelsInstalled={env?.faceTracking.hands ?? true} previewing={!!status} />}
+
       <EffectsSection face={face} setFace={setFace} />
 
       {needsTracking(face) && (
@@ -341,6 +346,115 @@ function TrackingReadout({ status }: { status: FaceStatus | null }) {
         <p className="text-[11.5px] text-faint">{status.tracking === "loading" ? "Loading face models…" : "Look at the camera."}</p>
       )}
       {!status.calibrated && e && <p className="text-[11.5px] leading-snug text-faint">Tip: Calibrate once with a relaxed face for the most natural movement.</p>}
+    </div>
+  );
+}
+
+type HandsChoice = "both" | "left" | "right";
+
+/** Hand tracking: the avatar's arms, hands and fingers follow yours. */
+function HandsSection({ face, setFace, status, modelsInstalled, previewing }: { face: FaceSettings; setFace: SetFace; status: HandsStatus | null; modelsInstalled: boolean; previewing: boolean }) {
+  const h = face.hands;
+  const set = (patch: Partial<HandSettings>) => setFace((f) => ({ ...f, hands: { ...f.hands, ...patch } }));
+  const which: HandsChoice = h.left && h.right ? "both" : h.left ? "left" : "right";
+  const ok = status?.state === "tracking";
+  const warn = status?.state === "unavailable";
+  return (
+    <Section
+      title="Hands"
+      action={
+        h.enabled && status && status.state !== "off" ? (
+          <span className={cx("inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium", ok ? "bg-ok/15 text-ok" : warn ? "bg-pause/15 text-warn-fg" : "bg-raised text-dim")}>
+            <span className={cx("h-1.5 w-1.5 rounded-full", ok ? "bg-ok" : warn ? "bg-pause" : "bg-faint")} />
+            {handsStateLabel[status.state]}
+          </span>
+        ) : undefined
+      }
+    >
+      <Switch
+        icon={<Hand size={14} />}
+        label="Track my hands"
+        description="The avatar's arms, hands and fingers copy yours. When your hands are out of view its arms rest naturally."
+        checked={h.enabled}
+        onChange={(enabled) => set({ enabled })}
+      />
+      {h.enabled && !modelsInstalled && (
+        <Banner kind="warn">
+          <b>Hand tracking models are not installed.</b> Run <code>pnpm face:models</code> and restart the app. The avatar's arms rest until then.
+        </Banner>
+      )}
+      {h.enabled && warn && modelsInstalled && (
+        <Banner kind="warn">
+          <b>Hand tracking is unavailable.</b> {status?.error} The avatar keeps going with resting arms.
+        </Banner>
+      )}
+      {h.enabled && (
+        <>
+          <Field label="Follow">
+            <Segmented<HandsChoice>
+              size="sm"
+              value={which}
+              onChange={(v) => set({ left: v !== "right", right: v !== "left" })}
+              options={[
+                { value: "both", label: "Both hands" },
+                { value: "left", label: "Left only", title: "Only your own left hand moves the avatar" },
+                { value: "right", label: "Right only", title: "Only your own right hand moves the avatar" },
+              ]}
+            />
+          </Field>
+          <Field label="Style">
+            <Segmented size="sm" value={h.style} onChange={(style) => set({ style })} options={handStyles.map((s) => ({ value: s.value, label: s.label, title: s.description }))} />
+          </Field>
+          <Switch
+            icon={<HandMetal size={14} />}
+            label="Gestures"
+            description="Recognize thumbs up, peace, OK, pointing, waving and more, and shape the avatar's fingers crisply to match."
+            checked={h.gestures}
+            onChange={(gestures) => set({ gestures })}
+          />
+          <Field label="Movement" hint={`${Math.round(h.intensity * 100)}%`}>
+            <Slider value={h.intensity} min={0.5} max={1.5} step={0.05} onChange={(intensity) => set({ intensity })} />
+          </Field>
+          <Field label="Smoothing" hint={h.smoothing < 0.3 ? "Responsive" : h.smoothing > 0.7 ? "Steady" : "Balanced"}>
+            <Slider value={h.smoothing} min={0} max={1} onChange={(smoothing) => set({ smoothing })} />
+          </Field>
+          <Field label="Sensitivity" hint={h.sensitivity < 0.3 ? "Clear hands only" : h.sensitivity > 0.7 ? "Finds faint hands" : "Balanced"}>
+            <Slider value={h.sensitivity} min={0} max={1} onChange={(sensitivity) => set({ sensitivity })} />
+          </Field>
+          <HandsReadout status={status} previewing={previewing} which={which} />
+        </>
+      )}
+    </Section>
+  );
+}
+
+function HandsReadout({ status, previewing, which }: { status: HandsStatus | null; previewing: boolean; which: HandsChoice }) {
+  if (!previewing || !status) return <p className="text-[11.5px] text-faint">Starts when the camera preview is running.</p>;
+  if (status.state === "loading") return <p className="text-[11.5px] text-faint">Loading hand models…</p>;
+  if (status.state === "unavailable" || status.state === "off") return null;
+  const row = (label: string, r: HandReadout | null, shown: boolean) =>
+    shown && (
+      <div className="flex justify-between text-[11.5px]">
+        <span className="text-faint">{label}</span>
+        <span className={cx("tnum", r ? "font-medium text-fg" : "text-faint")}>
+          {r ? `${r.gesture ? gestureLabel[r.gesture] : "Moving"} · ${r.fingers} ${r.fingers === 1 ? "finger" : "fingers"}` : "Not in view"}
+        </span>
+      </div>
+    );
+  return (
+    <div className="space-y-1.5 rounded-lg border border-line bg-bg px-3 py-2.5">
+      <div className="tnum flex items-center justify-between text-[11.5px] text-dim">
+        <span className="flex items-center gap-1.5">
+          <Hand size={13} />
+          {status.engine ?? "—"}
+        </span>
+        <span>
+          {status.fps.toFixed(0)} fps · {status.trackMs.toFixed(0)} ms
+        </span>
+      </div>
+      {row("Left hand", status.left, which !== "right")}
+      {row("Right hand", status.right, which !== "left")}
+      {status.state === "searching" && <p className="text-[11.5px] leading-snug text-faint">Raise your hands into the camera's view.</p>}
     </div>
   );
 }

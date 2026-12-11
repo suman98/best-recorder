@@ -251,6 +251,10 @@ pub struct Engine {
     rec: Mutex<RecCtl>,
     pending: Arc<(Mutex<usize>, Condvar)>,
     self_exclusion_applied: AtomicBool,
+    /// The window is closed: capture devices are released until it opens again.
+    suspended: AtomicBool,
+    /// Held while a session is open, so macOS doesn't throttle the app mid-recording.
+    keep_awake: Mutex<Option<crate::platform::KeepAwake>>,
 }
 
 fn emit<S: Serialize + Clone>(app: &AppHandle, event: &str, payload: S) {
@@ -293,6 +297,8 @@ impl Engine {
             }),
             pending: Arc::new((Mutex::new(0), Condvar::new())),
             self_exclusion_applied: AtomicBool::new(false),
+            suspended: AtomicBool::new(false),
+            keep_awake: Mutex::new(None),
         });
 
         let (s, a, c) = (shared.clone(), app.clone(), ctl_tx);
@@ -346,6 +352,11 @@ impl Engine {
         let next = next.sanitized();
         let prev = self.shared.config.read().clone();
         let capturing = self.is_capturing();
+        if self.suspended.load(Ordering::Relaxed) && !capturing {
+            // Remember the settings; the devices open when the window does.
+            *self.shared.config.write() = next;
+            return Ok(self.sources_status());
+        }
         if capturing {
             // While a session is open only live-adjustable settings may change, so every
             // checkpoint shares the same frame rate and sources. The mode (and with it the
@@ -371,6 +382,7 @@ impl Engine {
         // Screen
         let screen_changed = prev.screen != next.screen
             || prev.mode != next.mode
+            || screen_capture_edge(&prev) != screen_capture_edge(&next)
             || prev.fps != next.fps
             || prev.show_cursor != next.show_cursor
             || prev.hide_self != next.hide_self
@@ -385,7 +397,7 @@ impl Engine {
                     fps: next.fps,
                     show_cursor: next.show_cursor,
                     exclude_self: next.hide_self,
-                    max_long_edge: if next.mode == RecordingMode::Social { 3840 } else { 3200 },
+                    max_long_edge: screen_capture_edge(&next),
                 };
                 match ScreenCapture::start(opts) {
                     Ok(cap) => {
@@ -468,6 +480,37 @@ impl Engine {
         sources_status(&self.sources.lock())
     }
 
+    /// The window was closed: release the screen, camera and microphone (the camera light goes
+    /// off and nothing runs in the background). A recording in progress keeps its devices;
+    /// returns false then, and the caller may try again once it has finished.
+    pub fn suspend_sources(&self) -> bool {
+        if self.is_capturing() {
+            return false;
+        }
+        self.suspended.store(true, Ordering::Relaxed);
+        let mut src = self.sources.lock();
+        src.screen = None;
+        src.camera = None;
+        src.mic = None;
+        src.system = None;
+        *self.shared.screen_slot.write() = None;
+        *self.shared.camera_slot.write() = None;
+        *self.shared.mic.write() = None;
+        *self.shared.system.write() = None;
+        log::info!("window closed: capture devices released");
+        true
+    }
+
+    /// The window is back: reopen the sources from the current settings.
+    pub fn resume_sources(&self) -> AppResult<SourcesStatus> {
+        if !self.suspended.swap(false, Ordering::Relaxed) {
+            return Ok(self.sources_status());
+        }
+        log::info!("window shown: reopening capture devices");
+        let cfg = self.shared.config.read().clone();
+        self.configure(cfg)
+    }
+
     pub fn set_layout(&self, layout: Layout, animate: bool) {
         {
             let mut l = self.shared.layout.lock();
@@ -547,19 +590,37 @@ impl Engine {
     fn set_state(&self, r: &mut RecCtl, s: RecorderState) {
         log::info!("recorder: {:?} -> {:?}", r.state, s);
         r.state = s;
+        self.keep_awake_for(s);
         if s != RecorderState::Error {
             r.error = None;
         }
         emit(&self.app, "recorder://state", self.status_of(r));
     }
 
+    /// App Nap throttles a background app's timers and threads, which shows up as stutter:
+    /// while recording the app is almost always in the background.
+    fn keep_awake_for(&self, s: RecorderState) {
+        use RecorderState as S;
+        let live = matches!(s, S::Preparing | S::Recording | S::Pausing | S::Paused | S::Resuming | S::Stopping | S::Processing);
+        let mut k = self.keep_awake.lock();
+        if live && k.is_none() {
+            *k = Some(crate::platform::KeepAwake::begin("Recording video"));
+        } else if !live {
+            *k = None;
+        }
+    }
+
     fn fail(&self, r: &mut RecCtl, e: &AppError) {
         r.error = Some(e.to_string());
         r.state = RecorderState::Error;
+        self.keep_awake_for(RecorderState::Error);
         emit(&self.app, "recorder://state", self.status_of(r));
     }
 
     pub fn start(&self) -> AppResult<RecorderStatus> {
+        if self.suspended.load(Ordering::Relaxed) {
+            self.resume_sources()?;
+        }
         let mut r = self.rec.lock();
         if !matches!(r.state, RecorderState::Idle | RecorderState::Completed | RecorderState::Error) {
             return Err(AppError::InvalidState(format!("cannot start while {:?}", r.state)));
@@ -1022,6 +1083,59 @@ enum PreviewJob {
     ScreenThumb { frame: Arc<Frame> },
 }
 
+/// Longest side the screen is captured at. macOS scales on the GPU, so capturing a Retina
+/// display at the size the canvas shows it (instead of 3024×1964 and shrinking every frame on
+/// the CPU) saves most of the per-frame work. Social mode zooms into the screen and keeps
+/// full detail.
+fn screen_capture_edge(cfg: &StudioConfig) -> u32 {
+    match cfg.mode {
+        RecordingMode::Social => 3840,
+        _ => cfg.width.max(cfg.height).clamp(1280, 3200),
+    }
+}
+
+/// Per-recording compositor timing, for spotting what makes a recording stutter.
+#[derive(Default)]
+struct LoopStats {
+    frames: u64,
+    render_sum: f64,
+    render_max: f64,
+    wait_sum: f64,
+    wait_max: f64,
+    /// Loop iterations that took longer than a 30 fps frame (each one repeats a frame).
+    late: u64,
+    gap_max: f64,
+}
+
+impl LoopStats {
+    fn frame(&mut self, render_ms: f64, gap_ms: f64) {
+        self.frames += 1;
+        self.render_sum += render_ms;
+        self.render_max = self.render_max.max(render_ms);
+        if gap_ms > 40.0 {
+            self.late += 1;
+        }
+        self.gap_max = self.gap_max.max(gap_ms);
+    }
+    fn encoder_wait(&mut self, ms: f64) {
+        self.wait_sum += ms;
+        self.wait_max = self.wait_max.max(ms);
+    }
+    fn log(&self) {
+        let n = self.frames.max(1) as f64;
+        log::info!(
+            "compositor: {} frames, render avg {:.1} / max {:.1} ms, encoder wait avg {:.1} / max {:.1} ms, {} late loops (longest gap {:.0} ms)",
+            self.frames,
+            self.render_sum / n,
+            self.render_max,
+            self.wait_sum / n,
+            self.wait_max,
+            self.late,
+            self.gap_max
+        );
+    }
+}
+
 fn preview_size(w: u32, h: u32, max_long: u32) -> (u32, u32) {
     let s = (max_long as f64 / w.max(h) as f64).min(1.0);
     (((w as f64 * s).round() as u32 & !1).max(2), ((h as f64 * s).round() as u32 & !1).max(2))
@@ -1081,6 +1195,7 @@ fn preview_loop(shared: Arc<Shared>, rx: Receiver<PreviewJob>) {
 }
 
 fn compositor_loop(shared: Arc<Shared>, app: AppHandle, control: Sender<Control>) {
+    crate::platform::set_thread_role(crate::platform::ThreadRole::Realtime);
     let mut renderer = Renderer::new(true);
     let mut anim = SceneAnimator::default();
     let mut tracker = SmartViewport::default();
@@ -1103,6 +1218,8 @@ fn compositor_loop(shared: Arc<Shared>, app: AppHandle, control: Sender<Control>
     let mut render_fps = 0f32;
     let mut dropped = 0u64;
     let mut last_mode = RecordingMode::Screen;
+    // Timing of the frames of the current recording, logged when it pauses or stops.
+    let mut stats = LoopStats::default();
 
     while !shared.quit.load(Ordering::Relaxed) {
         let cfg = shared.config.read().clone();
@@ -1122,6 +1239,10 @@ fn compositor_loop(shared: Arc<Shared>, app: AppHandle, control: Sender<Control>
             emit(&app, "studio://meters", Meters { microphone: mic, system_audio: sys, render_fps, dropped_frames: dropped });
         }
 
+        if recording.is_none() && stats.frames > 0 {
+            stats.log();
+            stats = LoopStats::default();
+        }
         if recording.is_none() && !has_preview {
             std::thread::sleep(Duration::from_millis(40));
             last_tick = Instant::now();
@@ -1268,7 +1389,9 @@ fn compositor_loop(shared: Arc<Shared>, app: AppHandle, control: Sender<Control>
         let bg_image = layout.background_image.as_deref().and_then(crate::backgrounds::load);
         let bg_color = parse_hex_bgra(&layout.background);
         let background = bg_image.as_deref().map_or(Background::Color(bg_color), |i| Background::Image(i, bg_color));
+        let render_t0 = Instant::now();
         renderer.render(&mut buf, cw, ch, background, &scene, screen_input, camera_input);
+        let render_ms = render_t0.elapsed().as_secs_f64() * 1000.0;
         if let Some(fit) = screen_fit {
             crate::compositor::draw_laser(&mut buf, cw, ch, &scene, screen_crop, fit, &laser_dots);
         }
@@ -1283,7 +1406,9 @@ fn compositor_loop(shared: Arc<Shared>, app: AppHandle, control: Sender<Control>
                 let before = a.frames;
                 let mut first = true;
                 while a.frames < due && !a.failed {
+                    let send_t0 = Instant::now();
                     let ok = a.encoder.as_ref().map(|e| e.send(buf.clone())).unwrap_or(false);
+                    stats.encoder_wait(send_t0.elapsed().as_secs_f64() * 1000.0);
                     if !ok {
                         a.failed = true;
                         let _ = control.send(Control::Failure("The video encoder stopped unexpectedly. The recording was paused and saved.".into()));
@@ -1313,7 +1438,12 @@ fn compositor_loop(shared: Arc<Shared>, app: AppHandle, control: Sender<Control>
             }
         }
 
-        if has_preview && now.duration_since(last_preview) >= Duration::from_millis(32) {
+        if recording.is_some() {
+            stats.frame(render_ms, dt * 1000.0);
+        }
+        // The preview is only a monitor while recording: 20 fps leaves the CPU to the video.
+        let preview_every = if recording.is_some() { 50 } else { 32 };
+        if has_preview && now.duration_since(last_preview) >= Duration::from_millis(preview_every) {
             last_preview = now;
             if pv_tx.try_send(PreviewJob::Canvas { buf: buf.clone(), w: cw, h: ch }).is_err() {
                 // Preview is busy; skip this frame (recording is unaffected).
@@ -1332,6 +1462,7 @@ fn compositor_loop(shared: Arc<Shared>, app: AppHandle, control: Sender<Control>
 /// effects, then the background effect), so processing latency never stalls recording: the
 /// compositor uses the newest processed frame and falls back to the raw camera when it lags.
 fn camera_fx_loop(shared: Arc<Shared>) {
+    crate::platform::set_thread_role(crate::platform::ThreadRole::Capture);
     let mut fx = FxProcessor::new();
     let mut face = FacePipeline::new(shared.face.clone());
     let mut face_was_on = false;

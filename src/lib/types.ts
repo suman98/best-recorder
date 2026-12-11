@@ -261,7 +261,7 @@ export interface Environment {
   systemAudioSupported: boolean;
   cameraEffectsSupported: boolean;
   /** Face tracking engines this installation can use. */
-  faceTracking: { mediaPipe: boolean; vision: boolean };
+  faceTracking: { mediaPipe: boolean; vision: boolean; /** Hand tracking models installed. */ hands: boolean };
   windowsCaptureSupported: boolean;
   dataDir: string;
   exportsDir: string;
@@ -336,6 +336,26 @@ export interface FaceSettings {
   engine: TrackingEngine;
   /** Background behind a whole character, for any avatar. */
   backdrop: CharacterBackdrop;
+  /** Hand tracking that drives the avatar's arms, hands and fingers. */
+  hands: HandSettings;
+}
+
+export type HandStyle = "natural" | "expressive" | "calm";
+
+export interface HandSettings {
+  enabled: boolean;
+  /** Track the subject's own left / right hand. */
+  left: boolean;
+  right: boolean;
+  /** Recognize gestures and let them shape the avatar's fingers. */
+  gestures: boolean;
+  /** 0 = only clearly visible hands … 1 = also faint or partly hidden ones. */
+  sensitivity: number;
+  /** 0 = most responsive … 1 = steadiest. */
+  smoothing: number;
+  /** Movement size, 0.5..1.5 (1 = as you move). */
+  intensity: number;
+  style: HandStyle;
 }
 
 /** A picture behind the whole character; with none, the avatar's own backdrop shows. */
@@ -446,6 +466,30 @@ export interface Expression {
 export type TrackState = "off" | "loading" | "unavailable" | "searching" | "tracking" | "holding" | "lost";
 export type FaceShowing = "camera" | "effects" | "avatar" | "idle" | "fallback";
 
+export type HandSide = "left" | "right";
+export type Gesture = "openPalm" | "fist" | "thumbsUp" | "thumbsDown" | "pointing" | "peace" | "ok" | "pinch" | "wave" | "rockOn" | "callMe";
+export type HandsState = "off" | "loading" | "unavailable" | "searching" | "tracking";
+
+export interface HandReadout {
+  side: HandSide;
+  gesture: Gesture | null;
+  /** 0..1 */
+  confidence: number;
+  /** Extended fingers, thumb included. */
+  fingers: number;
+  score: number;
+}
+
+export interface HandsStatus {
+  state: HandsState;
+  engine: string | null;
+  error: string | null;
+  fps: number;
+  trackMs: number;
+  left: HandReadout | null;
+  right: HandReadout | null;
+}
+
 export interface FaceStatus {
   active: boolean;
   mode: FaceMode;
@@ -462,4 +506,5 @@ export interface FaceStatus {
   pitch: number;
   roll: number;
   calibrated: boolean;
+  hands: HandsStatus;
 }

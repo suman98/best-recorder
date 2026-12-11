@@ -71,6 +71,8 @@ const idle: RecorderStatus = { state: "idle", sessionId: null, recordedSecs: 0, 
 
 interface StudioStore {
   ready: boolean;
+  /** The window is closed (hidden; the app still runs in the Dock). Playback and the live preview stop. */
+  appHidden: boolean;
   env: Environment | null;
   sources: SourceList | null;
   loadingSources: boolean;
@@ -195,6 +197,7 @@ export const useStudio = create<StudioStore>((set, get) => {
 
   return {
     ready: false,
+    appHidden: false,
     env: null,
     sources: null,
     loadingSources: false,
@@ -241,6 +244,11 @@ export const useStudio = create<StudioStore>((set, get) => {
         if (m.id === get().recorder.sessionId) set({ session: m });
       });
       events.miniChanged((mini) => set({ mini, miniExpanded: false, miniPanelAbove: false }));
+      events.appVisibility((visible) => {
+        set({ appHidden: !visible });
+        // Nothing keeps playing behind a closed window.
+        if (!visible) document.querySelectorAll<HTMLMediaElement>("video, audio").forEach((m) => m.pause());
+      });
       events.sources((status) => set({ status }));
       events.meters((meters) => set({ meters }));
       events.viewport((viewport) => set({ viewport }));

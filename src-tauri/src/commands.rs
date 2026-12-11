@@ -51,6 +51,8 @@ pub struct FaceTrackingSupport {
     media_pipe: bool,
     /// Apple Vision face landmarks (macOS).
     vision: bool,
+    /// The MediaPipe hand models are installed (hand tracking for avatars).
+    hands: bool,
 }
 
 #[tauri::command]
@@ -63,7 +65,11 @@ pub async fn get_environment(engine: Eng<'_>) -> AppResult<Environment> {
         screen_capture_supported: capture::screen_capture_supported(),
         system_audio_supported: capture::system_audio_supported(),
         camera_effects_supported: crate::camera_fx::supported(),
-        face_tracking: FaceTrackingSupport { media_pipe: crate::face::detection::models_dir().is_some(), vision: crate::face::detection::vision_supported() },
+        face_tracking: FaceTrackingSupport {
+            media_pipe: crate::face::detection::models_dir().is_some(),
+            vision: crate::face::detection::vision_supported(),
+            hands: crate::face::hand_tracking::hand_detection::models_dir().is_some(),
+        },
         windows_capture_supported: capture::window_capture_supported(),
         data_dir: storage::base_dir().to_string_lossy().into(),
         exports_dir: storage::exports_dir().to_string_lossy().into(),

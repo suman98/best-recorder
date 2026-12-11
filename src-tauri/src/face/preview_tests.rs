@@ -481,3 +481,128 @@ fn eye_noise() {
         eprintln!("{name:>8}: mean {mean:+.3} sd {sd:.3} max step {step:.3}");
     }
 }
+
+/// Arms and hands: a row per kind of avatar, a column per pose (rest, wave, thumbs up,
+/// pointing, peace sign by the face, OK + open palm, raised fists).
+#[test]
+#[ignore]
+fn hand_gallery() {
+    use super::hand_tracking::body_tracking::UpperBody;
+    use super::hand_tracking::gesture::Gesture;
+    use super::hand_tracking::hand_animation::{gesture_shape, ArmRig, ArmTarget, AvatarHands};
+    use super::hand_tracking::kinematics::{FingerAngles, PalmFrame, ThumbAngles};
+    use super::hand_tracking::Side;
+    use super::Vec3;
+    let Some(dir) = out_dir() else { return };
+    let (w, h) = (480u32, 360u32);
+    // One avatar per look: first preset of each (style, species).
+    let mut picked: Vec<super::avatar::Avatar> = Vec::new();
+    for a in presets() {
+        if !picked.iter().any(|p| p.style == a.style && p.species == a.species) {
+            picked.push(a);
+        }
+    }
+    picked.truncate(8);
+    let rest = |rig: &ArmRig, side: Side| {
+        let s = rig.shoulder(side);
+        ArmTarget {
+            side,
+            wrist: s + Vec3::new(side.sign() * 0.12, rig.reach() * 0.93, 0.3),
+            palm: PalmFrame::hanging(side),
+            thumb: ThumbAngles::RELAXED,
+            fingers: [FingerAngles::RELAXED; 4],
+            pole: Vec3::new(side.sign() * 0.35, 0.0, -1.0),
+            scale: 1.0,
+            weight: 0.0,
+            hand_only: false,
+        }
+    };
+    let up = |side: Side, wrist: Vec3, radial: Vec3, distal: Vec3, g: Gesture| {
+        let (thumb, fingers) = gesture_shape(g).unwrap();
+        let palm = PalmFrame::from_axes(side, radial, distal);
+        ArmTarget { side, wrist, palm, thumb, fingers, pole: (Vec3::new(side.sign() * 0.6, 0.7, -0.4) + palm.distal * -0.6).norm(), scale: 1.0, weight: 1.0, hand_only: false }
+    };
+    type Pose = fn(&ArmRig, &dyn Fn(&ArmRig, Side) -> ArmTarget, &dyn Fn(Side, Vec3, Vec3, Vec3, Gesture) -> ArmTarget) -> [ArmTarget; 2];
+    let poses: [Pose; 7] = [
+        |rig, rest, _| [rest(rig, Side::Left), rest(rig, Side::Right)],
+        |rig, rest, up| [rest(rig, Side::Left), up(Side::Right, Vec3::new(-2.0, -0.1, 0.8), Vec3::new(1.0, 0.0, 0.0), Vec3::new(-0.15, -1.0, 0.0), Gesture::Wave)],
+        |rig, rest, up| [rest(rig, Side::Left), up(Side::Right, Vec3::new(-1.3, 1.0, 1.4), Vec3::new(0.0, -1.0, 0.0), Vec3::new(0.7, 0.0, 0.7), Gesture::ThumbsUp)],
+        |rig, rest, up| [rest(rig, Side::Left), up(Side::Right, Vec3::new(-1.5, 0.8, 1.2), Vec3::new(0.0, 0.0, 1.0), Vec3::new(-1.0, -0.15, 0.25), Gesture::Pointing)],
+        |rig, rest, up| [up(Side::Left, Vec3::new(1.5, 0.7, 1.2), Vec3::new(-1.0, 0.0, 0.0), Vec3::new(0.1, -1.0, 0.0), Gesture::Peace), rest(rig, Side::Right)],
+        |_, _, up| [
+            up(Side::Left, Vec3::new(1.2, 1.3, 1.5), Vec3::new(-0.3, -1.0, 0.0), Vec3::new(0.2, -0.5, 0.3), Gesture::OpenPalm),
+            up(Side::Right, Vec3::new(-1.2, 1.2, 1.5), Vec3::new(0.3, -1.0, 0.2), Vec3::new(-0.3, -0.7, 0.4), Gesture::Ok),
+        ],
+        |_, _, up| [
+            up(Side::Left, Vec3::new(2.3, -0.8, 0.4), Vec3::new(-1.0, 0.0, 0.0), Vec3::new(0.0, -1.0, 0.1), Gesture::Fist),
+            up(Side::Right, Vec3::new(-2.3, -0.8, 0.4), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, -1.0, 0.1), Gesture::Fist),
+        ],
+    ];
+    let mut sheet = Sheet::new(poses.len() as u32, picked.len() as u32, w / 2, h / 2);
+    let mut r = AvatarRenderer::new();
+    for a in &picked {
+        let rig = ArmRig::for_avatar(a);
+        for p in poses {
+            let arms = p(&rig, &rest, &up);
+            let hands = AvatarHands { arms, body: UpperBody::default(), rig };
+            let pose = AvatarPose { yaw: 0.1, pitch: 0.0, roll: 0.0, center: Vec2::new(w as f32 / 2.0, h as f32 * 0.42), radius: h as f32 * 0.2 };
+            let opts = RenderOptions { placement: AvatarPlacement::Character, outlines: false, overlays: false, mirror: false, time: 0.4 };
+            let t = Instant::now();
+            let (f, _) = r.render_with_hands(a, pose, Expression { smile: 0.3, ..Default::default() }, &opts, Some(&hands), w, h, None).unwrap();
+            let _ = t;
+            sheet.push(&f);
+        }
+        eprintln!("{} ({:?} {:?})", a.id, a.style, a.species);
+    }
+    sheet.save(&dir.join("hands.png"));
+    // One large frame to judge detail.
+    let a = &picked[0];
+    let rig = ArmRig::for_avatar(a);
+    let arms = poses[5](&rig, &rest, &up);
+    let hands = AvatarHands { arms, body: UpperBody::default(), rig };
+    let (bw, bh) = (960u32, 720u32);
+    let pose = AvatarPose { yaw: 0.0, pitch: 0.0, roll: 0.0, center: Vec2::new(bw as f32 / 2.0, bh as f32 * 0.42), radius: bh as f32 * 0.2 };
+    let opts = RenderOptions { placement: AvatarPlacement::Character, outlines: false, overlays: false, mirror: false, time: 0.4 };
+    let t = Instant::now();
+    let (f, _) = r.render_with_hands(a, pose, Expression::default(), &opts, Some(&hands), bw, bh, None).unwrap();
+    eprintln!("960x720 with both hands: {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+    let mut one = Sheet::new(1, 1, bw, bh);
+    one.push(&f);
+    one.save(&dir.join("hands-large.png"));
+}
+
+/// "Create from my face" on a still photo: measure `MERO_FACE_SAMPLE`, print the avatar it
+/// builds (as JSON, ready to paste into a preset) and save the avatar beside the photo.
+#[test]
+#[ignore]
+fn photo_likeness() {
+    use super::detection::create_engine;
+    use super::likeness::{build, sample_frame};
+    use super::TrackingEngine;
+    let (Some(dir), Some(frame)) = (out_dir(), load_sample()) else { return };
+    let mut engine = create_engine(TrackingEngine::MediaPipe).expect("engine");
+    // The first detection finds the face; later ones refine the landmarks inside it.
+    let mut samples = Vec::new();
+    for _ in 0..6 {
+        if let Some(obs) = engine.detect(&frame) {
+            eprintln!("angles {:?}", obs.angles);
+            if let Some(s) = sample_frame(&frame, &obs.regions, None) {
+                eprintln!("sample {s:?}");
+                samples.push(s);
+            }
+        }
+    }
+    let scan = build(&samples[samples.len().saturating_sub(3)..]).expect("no face found in the photo");
+    println!("{}", serde_json::to_string_pretty(&scan.avatar).unwrap());
+    let (w, h) = (400u32, 520u32);
+    let mut sheet = Sheet::new(4, 1, w, h);
+    sheet.push(&frame);
+    let mut r = AvatarRenderer::new();
+    for yaw in [0.0f32, 0.35, -0.5] {
+        let pose = AvatarPose { yaw, pitch: 0.04, roll: 0.0, center: Vec2::new(w as f32 / 2.0, h as f32 * 0.38), radius: h as f32 * 0.2 };
+        let opts = RenderOptions { placement: AvatarPlacement::Character, outlines: false, overlays: false, mirror: false, time: 0.0 };
+        let (f, _) = r.render(&scan.avatar, pose, Expression::default(), &opts, w, h, None).unwrap();
+        sheet.push(&f);
+    }
+    sheet.save(&dir.join("photo-likeness.png"));
+}

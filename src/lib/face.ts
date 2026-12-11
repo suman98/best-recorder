@@ -1,4 +1,4 @@
-import type { Avatar, FaceEffects, FaceMode, FaceSettings, FaceShape, Mood, TrackState } from "./types";
+import type { Avatar, FaceEffects, FaceMode, FaceSettings, FaceShape, Gesture, HandSettings, HandsState, HandStyle, Mood, TrackState } from "./types";
 
 export const defaultFaceEffects: FaceEffects = {
   animeEyes: 0,
@@ -8,6 +8,17 @@ export const defaultFaceEffects: FaceEffects = {
   lighting: 0,
   outlines: false,
   animatedExpressions: false,
+};
+
+export const defaultHands: HandSettings = {
+  enabled: true,
+  left: true,
+  right: true,
+  gestures: true,
+  sensitivity: 0.5,
+  smoothing: 0.5,
+  intensity: 1,
+  style: "natural",
 };
 
 export const defaultFace: FaceSettings = {
@@ -21,6 +32,7 @@ export const defaultFace: FaceSettings = {
   privacyShield: false,
   engine: "auto",
   backdrop: { image: null, blur: 0, dim: 0 },
+  hands: defaultHands,
 };
 
 /** Merge saved settings over the defaults (older saves may lack newer fields). */
@@ -31,6 +43,7 @@ export function mergeFace(saved: Partial<FaceSettings> | undefined): FaceSetting
     effects: { ...defaultFaceEffects, ...(saved?.effects ?? {}) },
     avatars: { ...defaultFace.avatars, ...(saved?.avatars ?? {}) },
     backdrop: { ...defaultFace.backdrop, ...(saved?.backdrop ?? {}) },
+    hands: { ...defaultHands, ...(saved?.hands ?? {}) },
   };
 }
 
@@ -73,6 +86,34 @@ export const trackLabel: Record<TrackState, string> = {
   holding: "Holding",
   lost: "Face lost",
 };
+
+export const handsStateLabel: Record<HandsState, string> = {
+  off: "Off",
+  loading: "Loading models",
+  unavailable: "Unavailable",
+  searching: "Looking for hands",
+  tracking: "Tracking",
+};
+
+export const gestureLabel: Record<Gesture, string> = {
+  openPalm: "Open palm",
+  fist: "Fist",
+  thumbsUp: "Thumbs up",
+  thumbsDown: "Thumbs down",
+  pointing: "Pointing",
+  peace: "Peace",
+  ok: "OK",
+  pinch: "Pinch",
+  wave: "Waving",
+  rockOn: "Rock on",
+  callMe: "Call me",
+};
+
+export const handStyles: { value: HandStyle; label: string; description: string }[] = [
+  { value: "natural", label: "Natural", description: "Follows your hands faithfully" },
+  { value: "expressive", label: "Expressive", description: "Bigger, bouncier moves and crisp gestures" },
+  { value: "calm", label: "Calm", description: "Gentle, slower moves" },
+];
 
 export const moodLabel: Record<Mood, string> = {
   neutral: "Neutral",

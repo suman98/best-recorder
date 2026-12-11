@@ -1,4 +1,5 @@
-//! Small OS integration helpers: global cursor state and capture permissions.
+//! Small OS integration helpers: global cursor state, capture permissions, and keeping the
+//! capture pipeline at full speed (thread priority, no App Nap while recording).
 
 #[cfg(target_os = "macos")]
 mod imp {
@@ -99,6 +100,78 @@ mod imp {
         media_permission(kind)
     }
 }
+
+#[cfg(target_os = "macos")]
+mod perf {
+    use objc2::rc::Retained;
+    use objc2::runtime::{NSObjectProtocol, ProtocolObject};
+    use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
+
+    extern "C" {
+        fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+    }
+    const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
+    const QOS_CLASS_USER_INITIATED: u32 = 0x19;
+
+    pub fn set_thread_role(role: super::ThreadRole) {
+        let class = match role {
+            super::ThreadRole::Realtime => QOS_CLASS_USER_INTERACTIVE,
+            super::ThreadRole::Capture => QOS_CLASS_USER_INITIATED,
+        };
+        // SAFETY: plain libSystem call on the current thread.
+        unsafe { pthread_set_qos_class_self_np(class, 0) };
+    }
+
+    pub struct KeepAwake(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+    // SAFETY: NSProcessInfo activities may be ended from any thread.
+    unsafe impl Send for KeepAwake {}
+    unsafe impl Sync for KeepAwake {}
+
+    impl KeepAwake {
+        pub fn begin(reason: &str) -> Self {
+            let opts = NSActivityOptions::UserInitiated | NSActivityOptions::LatencyCritical | NSActivityOptions::IdleDisplaySleepDisabled;
+            let token = NSProcessInfo::processInfo().beginActivityWithOptions_reason(opts, &NSString::from_str(reason));
+            Self(token)
+        }
+    }
+
+    impl Drop for KeepAwake {
+        fn drop(&mut self) {
+            // SAFETY: the token came from beginActivityWithOptions:reason:.
+            unsafe { NSProcessInfo::processInfo().endActivity(&self.0) };
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+mod perf {
+    pub fn set_thread_role(_role: super::ThreadRole) {}
+
+    pub struct KeepAwake;
+
+    impl KeepAwake {
+        pub fn begin(_reason: &str) -> Self {
+            KeepAwake
+        }
+    }
+}
+
+/// How urgently a pipeline thread must run.
+#[derive(Clone, Copy, Debug)]
+pub enum ThreadRole {
+    /// Paces the output (compositor, encoder feeds): a late wake-up is a dropped frame.
+    Realtime,
+    /// Produces input (camera, effects, source tracks).
+    Capture,
+}
+
+/// Raise the current thread's scheduling class so macOS keeps it on performance cores even
+/// when the app is in the background (it usually is while recording other apps).
+pub use perf::set_thread_role;
+
+/// While held, macOS neither naps the app (which throttles its timers and threads when its
+/// window is hidden or in the background) nor sleeps the display or system.
+pub use perf::KeepAwake;
 
 #[cfg(not(target_os = "macos"))]
 mod imp {

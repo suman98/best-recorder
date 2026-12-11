@@ -207,6 +207,8 @@ impl ExportManager {
         let mgr = self.clone();
         let jid = job_id.clone();
         std::thread::Builder::new().name("export".into()).spawn(move || {
+            // Exports keep full speed with the app in the background.
+            let _awake = crate::platform::KeepAwake::begin("Exporting video");
             let base = ExportProgress {
                 job_id: jid.clone(),
                 session_id: session.id.clone(),

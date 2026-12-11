@@ -11,7 +11,9 @@
 
 use super::effects::{draw_expression_overlay, OverlayOpts};
 use super::expression::{Expression, MouthShape, LIP_SAMPLES};
-use super::{parse_rgb, smoothstep, AvatarPlacement, FaceMode, Vec2, Vec3};
+use super::hand_tracking::hand_animation::{pose_arm, ArmSkeleton, AvatarHands, HandKind, Sleeve, FINGER_RADII, THUMB_RADIUS};
+use super::hand_tracking::Side;
+use super::{centroid, parse_rgb, smoothstep, AvatarPlacement, FaceMode, Vec2, Vec3};
 use crate::error::{AppError, AppResult};
 use crate::frame::Frame;
 use serde::{Deserialize, Serialize};
@@ -402,6 +404,14 @@ pub fn presets() -> Vec<Avatar> {
         }),
         preset("marcus", "Marcus", Realistic, Human, Masculine, "#5c3a21", H::Buzz, "#141414", EyeStyle::Round, "#2a1a10", Outfit::Suit, "#1d3557", "#14213d", |a| {
             a.facial_hair = FacialHair::Beard;
+        }),
+        // Clean-cut man in a navy suit, built from a studio portrait: proportions and colors
+        // from "Create from my face" run on the photo, then tuned by eye.
+        preset("leo", "Leo", Realistic, Human, Masculine, "#e4ae94", H::Short, "#24170f", EyeStyle::Almond, "#4a2a16", Outfit::Suit, "#1c2a44", "#dcd8d2", |a| {
+            a.eye_size = 0.92;
+            a.lip_color = "#bc705e".into();
+            a.resting = RestingFace::Smile;
+            a.shape = FaceShape { width: 0.05, length: 0.2, jaw: 0.2, chin: 0.3, eye_spacing: 0.0, eye_height: 0.0, brow_height: -0.6, nose_length: 0.3, mouth_height: 0.2, mouth_width: 0.1 };
         }),
         // Nepali boy in a Bhadgaule topi, daura and checked scarf, on Nepal crimson.
         preset("aarav", "Aarav", Chibi, Human, Neutral, "#f6d2b6", H::Short, "#1c1613", EyeStyle::Round, "#2b1a12", Outfit::Daura, "#3f7d52", "#d8392d", |a| {
@@ -1186,6 +1196,8 @@ struct Ctx<'a> {
     pm: &'a mut Pixmap,
     mask: &'a mut Mask,
     a: &'a Avatar,
+    /// Animated arms and upper body (hand tracking on), drawn with the character.
+    hands: Option<&'a AvatarHands>,
     head: Head,
     e: Expression,
     outline: f32,
@@ -1279,6 +1291,13 @@ impl AvatarRenderer {
     /// avatar's coverage (0..255 per pixel), used as the cut-out mask for camera background
     /// effects.
     pub fn render(&mut self, a: &Avatar, pose: AvatarPose, e: Expression, opts: &RenderOptions, w: u32, h: u32, camera: Option<&Frame>) -> Option<(Frame, Vec<u8>)> {
+        self.render_with_hands(a, pose, e, opts, None, w, h, camera)
+    }
+
+    /// [`render`](Self::render) with animated arms and hands: the whole arms in Character
+    /// placement, the hands alone in Face placement.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_with_hands(&mut self, a: &Avatar, pose: AvatarPose, e: Expression, opts: &RenderOptions, hands: Option<&AvatarHands>, w: u32, h: u32, camera: Option<&Frame>) -> Option<(Frame, Vec<u8>)> {
         let picture = if opts.placement == AvatarPlacement::Character { self.backdrop_image(a, w, h, opts.mirror) } else { None };
         let (pm, mask) = self.buffers(w, h)?;
         pm.fill(Color::TRANSPARENT);
@@ -1291,7 +1310,7 @@ impl AvatarRenderer {
         };
         let outline = (if opts.outlines { style_outline.max(0.024) } else { style_outline }) * pose.radius;
         let e = resting(a, e);
-        let mut cx = Ctx { pm, mask, a, head, e, outline, time: opts.time, skin: Rgb::hex(&a.skin), hair: Rgb::hex(&a.hair_color) };
+        let mut cx = Ctx { pm, mask, a, hands, head, e, outline, time: opts.time, skin: Rgb::hex(&a.skin), hair: Rgb::hex(&a.hair_color) };
         draw_avatar(&mut cx, opts.placement, w, h);
         if opts.overlays {
             let up = cx.head.up();
@@ -1421,10 +1440,15 @@ fn draw_avatar(cx: &mut Ctx, placement: AvatarPlacement, w: u32, h: u32) {
     if let Some(s) = &spec {
         draw_back_hair(cx, s);
     }
+    let arms = posed_arms(cx, placement);
     if placement == AvatarPlacement::Character {
         draw_body(cx, w, h);
     } else {
         draw_neck(cx, true);
+    }
+    // Arms over the torso; a forearm and hand in front of the face come after the head.
+    for sk in &arms {
+        draw_arm(cx, sk, false);
     }
     draw_ears(cx);
     draw_head(cx);
@@ -1440,6 +1464,9 @@ fn draw_avatar(cx: &mut Ctx, placement: AvatarPlacement, w: u32, h: u32) {
     }
     draw_headwear(cx);
     draw_glasses(cx);
+    for sk in &arms {
+        draw_arm(cx, sk, true);
+    }
 }
 
 // ---------------------------------------------------------------- body
@@ -1477,26 +1504,64 @@ fn draw_neck(cx: &mut Ctx, fade: bool) {
     }
 }
 
-fn draw_body(cx: &mut Ctx, _w: u32, h: u32) {
-    let r = cx.r();
-    let a = cx.a;
-    let breathe = (cx.time * 1.6).sin() * 0.012 * r;
-    let c = cx.head.c;
-    // The torso follows the head sideways but less, and leans a little with the head.
-    let lean = cx.head.m[1][0].atan2(cx.head.m[0][0]) * 0.3;
+/// Torso proportions in head units: how far below the head center the shoulder line sits, and
+/// the shoulders' half width.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BodyMetrics {
+    pub shoulder_y: f32,
+    pub shoulder_w: f32,
+}
+
+pub fn body_metrics(a: &Avatar) -> BodyMetrics {
     let chibi = a.style == AvatarStyle::Chibi;
     // Chibi: a big head on a small body, shoulders right under the chin.
-    let base = c + Vec2::new(0.0, r * if chibi { 1.28 } else { 1.5 } + breathe);
-    let shoulder_w = if chibi { 0.88 } else { 1.0 } * match (a.species, a.build) {
+    let w = match (a.species, a.build) {
         (Species::Robot, _) => 1.5,
         (Species::Bear, _) => 1.65,
         (_, Build::Masculine) => 1.6,
         (_, Build::Feminine) => 1.32,
         _ => 1.45,
-    } * r;
+    };
+    BodyMetrics { shoulder_y: if chibi { 1.28 } else { 1.5 }, shoulder_w: w * if chibi { 0.88 } else { 1.0 } }
+}
+
+/// Where the torso is drawn this frame (pixels).
+#[derive(Debug, Clone, Copy)]
+struct Torso {
+    /// Middle of the shoulder line.
+    base: Vec2,
+    lean: f32,
+    /// Sideways shift of the chest when the body turns.
+    yaw_shift: f32,
+    shoulder_w: f32,
+}
+
+impl Torso {
+    fn rot(&self, v: Vec2) -> Vec2 {
+        self.base + v.rotate(self.lean)
+    }
+}
+
+fn torso(cx: &Ctx) -> Torso {
+    let r = cx.r();
+    let m = body_metrics(cx.a);
+    let breathe = (cx.time * 1.6).sin() * 0.012 * r;
+    // The torso follows the head sideways but less, and leans and turns a little with it
+    // (or as the body estimate says, when the arms are animated).
+    let (lean, yaw_shift) = match cx.hands {
+        Some(h) => (h.body.lean, h.body.twist.sin() * 0.9 * r),
+        None => (cx.head.m[1][0].atan2(cx.head.m[0][0]) * 0.3, cx.head.m[0][2] * 0.25 * r),
+    };
+    Torso { base: cx.head.c + Vec2::new(0.0, r * m.shoulder_y + breathe), lean, yaw_shift, shoulder_w: m.shoulder_w * r }
+}
+
+fn draw_body(cx: &mut Ctx, _w: u32, h: u32) {
+    let r = cx.r();
+    let a = cx.a;
+    let t = torso(cx);
+    let (base, lean, yaw_shift, shoulder_w) = (t.base, t.lean, t.yaw_shift, t.shoulder_w);
     let bottom = (h as f32).max(base.y + 2.5 * r) + r;
     let rot = |v: Vec2| base + v.rotate(lean);
-    let yaw_shift = cx.head.m[0][2] * 0.25 * r;
     let torso = [
         rot(Vec2::new(-shoulder_w * 1.25, bottom - base.y)),
         rot(Vec2::new(-shoulder_w * 1.12, r * 0.55)),
@@ -1705,6 +1770,264 @@ fn draw_scarf(cx: &mut Ctx, n: &dyn Fn(f32, f32) -> Vec2, len: f32, back: bool) 
             }
         }
         cx.stroke(polygon(&outline), edge, 0.8, r * 0.012);
+    }
+}
+
+// ---------------------------------------------------------------- arms and hands
+
+/// Perspective scale of a body-space point (the head's projection).
+fn persp(cx: &Ctx, v: Vec3) -> f32 {
+    cx.head.f / (cx.head.f - v.z).max(0.5)
+}
+
+/// Body space (head units around the head center, x right, y down, z toward the viewer) →
+/// pixels.
+fn body_px(cx: &Ctx, v: Vec3) -> Vec2 {
+    cx.head.proj_view(v)
+}
+
+/// Pixels at depth `z` → body space.
+fn unproject(cx: &Ctx, px: Vec2, z: f32) -> Vec3 {
+    let v = (px - cx.head.c) * (1.0 / (cx.head.r * persp(cx, Vec3::new(0.0, 0.0, z))));
+    Vec3::new(v.x, v.y, z)
+}
+
+/// The arms posed for this frame: none without hand tracking; in Face placement only the
+/// hands that are tracked.
+fn posed_arms(cx: &Ctx, placement: AvatarPlacement) -> Vec<ArmSkeleton> {
+    let Some(h) = cx.hands else { return vec![] };
+    let t = torso(cx);
+    let r = cx.r();
+    let m = body_metrics(cx.a);
+    let face = placement == AvatarPlacement::Face;
+    let mut out = Vec::with_capacity(2);
+    for side in Side::BOTH {
+        let arm = &h.arms[side.index()];
+        if arm.hand_only != face || (arm.hand_only && arm.weight < 0.3) {
+            continue;
+        }
+        // The shoulder joint sits on the drawn torso (lean, turn, breathing), moved by the
+        // body estimate (shrugs, reaching).
+        let rest = h.rig.shoulder(side);
+        let on_torso = t.rot(Vec2::new(rest.x * r + t.yaw_shift * 0.7, (rest.y - m.shoulder_y) * r));
+        let shoulder = unproject(cx, on_torso, rest.z) + h.body.shoulder_offset[side.index()];
+        out.push(pose_arm(&h.rig, shoulder, arm, h.body.elbow_hint[side.index()]));
+    }
+    out
+}
+
+/// A tapered capsule from `a` (radius `ra`) to `b` (radius `rb`), in pixels.
+fn capsule(a: Vec2, b: Vec2, ra: f32, rb: f32) -> Vec<Vec2> {
+    let d = b - a;
+    let dir = if d.len() > 1e-3 { d.norm() } else { Vec2::new(0.0, 1.0) };
+    let n = dir.perp();
+    let mut pts = Vec::with_capacity(26);
+    for i in 0..=12 {
+        let t = i as f32 / 12.0 * PI;
+        pts.push(b + (n * t.cos() + dir * t.sin()) * rb);
+    }
+    for i in 0..=12 {
+        let t = i as f32 / 12.0 * PI;
+        pts.push(a - (n * t.cos() + dir * t.sin()) * ra);
+    }
+    pts
+}
+
+/// The thin rim drawn around arm and hand shapes: ink in outlined styles, a soft darker edge
+/// otherwise (so an arm reads against clothes of the same color).
+fn rim(cx: &Ctx, col: Rgb) -> (Rgb, f32) {
+    if cx.outline > 0.0 {
+        (INK, cx.outline)
+    } else {
+        (col.shade(0.62), cx.r() * 0.011)
+    }
+}
+
+/// Shading across a limb from `a` to `b`: lit from the upper left; soft in 3D styles, a cel
+/// band in drawn ones.
+fn limb_paint(cx: &Ctx, a: Vec2, b: Vec2, rad: f32, col: Rgb) -> Paint<'static> {
+    let mut n = (b - a).norm().perp();
+    if n.x + n.y > 0.0 {
+        n = n * -1.0;
+    }
+    let mid = a.mid(b);
+    match cx.a.style {
+        AvatarStyle::Realistic | AvatarStyle::Chibi => linear(mid + n * rad, mid - n * rad, &[(0.0, col.mix(WHITE, 0.12), 1.0), (0.45, col, 1.0), (1.0, col.shade(0.7), 1.0)]),
+        _ => linear(mid + n * rad, mid - n * rad, &[(0.0, col, 1.0), (0.6, col, 1.0), (0.61, col.shade(0.82), 1.0), (1.0, col.shade(0.82), 1.0)]),
+    }
+}
+
+/// A chain of capsules through `joints` (body space) with a radius per joint (head units):
+/// rim first, then the fill, so joints show no seams.
+fn draw_chain(cx: &mut Ctx, joints: &[Vec3], radii: &[f32], col: Rgb) {
+    let r = cx.r();
+    let segs: Vec<(Vec2, Vec2, f32, f32)> = joints
+        .windows(2)
+        .zip(radii.windows(2))
+        .map(|(j, k)| (body_px(cx, j[0]), body_px(cx, j[1]), k[0] * r * persp(cx, j[0]), k[1] * r * persp(cx, j[1])))
+        .collect();
+    let (rc, rw) = rim(cx, col);
+    for &(a, b, ra, rb) in &segs {
+        cx.stroke(polygon(&capsule(a, b, ra, rb)), rc, 1.0, rw * 2.0);
+    }
+    for &(a, b, ra, rb) in &segs {
+        let paint = limb_paint(cx, a, b, ra.max(rb), col);
+        cx.fill(polygon(&capsule(a, b, ra, rb)), &paint, false);
+    }
+}
+
+fn lerp3(a: Vec3, b: Vec3, t: f32) -> Vec3 {
+    a + (b - a) * t
+}
+
+/// One arm. The upper arm belongs to the torso pass; the forearm and hand go in the pass
+/// (behind or in front of the head) their depth asks for.
+fn draw_arm(cx: &mut Ctx, sk: &ArmSkeleton, front_pass: bool) {
+    let Some(h) = cx.hands else { return };
+    let rig = h.rig;
+    let skin = cx.skin;
+    let robot = rig.kind == HandKind::Robot;
+    let cloth = if robot { skin } else { Rgb::hex(&cx.a.outfit_color) };
+    let hand_front = sk.wrist.z > 0.0;
+    if !sk.hand_only && !front_pass {
+        let (s, e) = (sk.shoulder, sk.elbow);
+        match (rig.sleeve, robot) {
+            (Sleeve::Long, _) | (_, true) => draw_chain(cx, &[s, e], &[rig.upper_r, rig.upper_r * 0.86], cloth),
+            (Sleeve::Short, _) => {
+                draw_chain(cx, &[s, e], &[rig.upper_r * 0.92, rig.upper_r * 0.8], skin);
+                draw_chain(cx, &[s, lerp3(s, e, 0.45)], &[rig.upper_r * 1.1, rig.upper_r * 1.04], cloth);
+            }
+            (Sleeve::Bare, _) => draw_chain(cx, &[s, e], &[rig.upper_r * 0.9, rig.upper_r * 0.78], skin),
+        }
+    }
+    if hand_front != front_pass {
+        return;
+    }
+    if !sk.hand_only {
+        let (e, w) = (sk.elbow, sk.wrist);
+        if robot {
+            draw_chain(cx, &[e, w], &[rig.fore_r, rig.wrist_r], skin);
+            for (j, k) in [(e, rig.fore_r * 0.95), (w, rig.wrist_r * 0.9)] {
+                let (c, rad) = (body_px(cx, j), k * cx.r() * persp(cx, j));
+                cx.fill(PathBuilder::from_circle(c.x, c.y, rad), &solid(skin.shade(0.55), 1.0), false);
+            }
+        } else if rig.sleeve == Sleeve::Long {
+            draw_chain(cx, &[lerp3(e, w, 0.7), w], &[rig.wrist_r * 0.9, rig.wrist_r * 0.85], skin);
+            draw_chain(cx, &[e, lerp3(e, w, 0.88)], &[rig.fore_r, rig.wrist_r * 1.2], cloth);
+            draw_chain(cx, &[lerp3(e, w, 0.8), lerp3(e, w, 0.88)], &[rig.wrist_r * 1.22, rig.wrist_r * 1.22], cloth.shade(0.84));
+        } else {
+            draw_chain(cx, &[e, w], &[rig.fore_r, rig.wrist_r], skin);
+        }
+    }
+    draw_hand(cx, sk, rig.kind, rig.finger_w);
+}
+
+/// The hand: palm, thumb and fingers drawn back to front, with nails, paw pads or robot
+/// joints.
+fn draw_hand(cx: &mut Ctx, sk: &ArmSkeleton, kind: HandKind, finger_w: f32) {
+    let skin = cx.skin;
+    let r = cx.r();
+    let palm_toward = sk.palm.volar.z;
+    let palm_side = skin.mix(Rgb(1.0, 0.8, 0.76), 0.16);
+    let palm_col = if palm_toward > 0.0 && kind != HandKind::Robot { palm_side } else { skin };
+    let thumb_r = THUMB_RADIUS * finger_w.max(0.9) * sk.scale;
+    let thumb_radii = [thumb_r * 1.35, thumb_r * 1.08, thumb_r * 0.95, thumb_r * 0.84];
+    let finger_radii = |f: usize| {
+        let k = FINGER_RADII[f] * finger_w * sk.scale;
+        [k, k * 0.93, k * 0.86, k * 0.8]
+    };
+    let mean_z = |pts: &[Vec3]| pts.iter().map(|p| p.z).sum::<f32>() / pts.len().max(1) as f32;
+    // 0 = palm, 1 = thumb, 2.. = fingers. Digits get a small bias so a flat hand draws them
+    // over the palm consistently.
+    let mut parts: Vec<(f32, usize)> = vec![(mean_z(&sk.palm_outline), 0), (mean_z(&sk.thumb[1..]) + 0.03, 1)];
+    for f in 0..4 {
+        parts.push((mean_z(&sk.fingers[f]) + 0.03, 2 + f));
+    }
+    parts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (_, part) in parts {
+        match part {
+            0 => {
+                // The palm is a slab, not a sheet: the hull of its front and back outlines
+                // keeps it solid when seen edge-on (a side-on fist or pointing hand).
+                let half = sk.palm.volar * (0.085 * sk.scale);
+                let slab: Vec<Vec2> = sk.palm_outline.iter().flat_map(|p| [body_px(cx, *p + half), body_px(cx, *p - half)]).collect();
+                let pts = convex_hull(slab);
+                let (rc, rw) = rim(cx, palm_col);
+                cx.stroke(smooth_closed(&pts), rc, 1.0, rw * 2.0);
+                let c = centroid(&pts);
+                let rad = pts.iter().map(|p| p.dist(c)).fold(0.0, f32::max);
+                let paint = radial(c + Vec2::new(-rad * 0.25, -rad * 0.3), rad * 1.4, &[(0.0, palm_col.mix(WHITE, 0.1), 1.0), (0.6, palm_col, 1.0), (1.0, palm_col.shade(0.8), 1.0)]);
+                cx.fill(smooth_closed(&pts), &paint, false);
+                if kind == HandKind::Paw && palm_toward > 0.25 {
+                    let pad = body_px(cx, sk.wrist + sk.palm.at(Vec3::new(0.0, 0.42, 0.06) * sk.scale));
+                    let pr = 0.21 * sk.scale * r * persp(cx, sk.wrist);
+                    cx.fill(PathBuilder::from_circle(pad.x, pad.y, pr), &solid(paw_pad(cx), 1.0), false);
+                }
+                if kind == HandKind::Robot {
+                    let inner: Vec<Vec2> = pts.iter().map(|p| c.lerp(*p, 0.62)).collect();
+                    cx.stroke(polygon(&inner), skin.shade(0.55), 0.9, r * 0.012);
+                }
+            }
+            1 => draw_digit(cx, sk, &sk.thumb, &thumb_radii, kind, true),
+            f => draw_digit(cx, sk, &sk.fingers[f - 2], &finger_radii(f - 2), kind, false),
+        }
+    }
+}
+
+fn paw_pad(cx: &Ctx) -> Rgb {
+    if cx.a.species == Species::Bear {
+        cx.skin.shade(0.45)
+    } else {
+        Rgb(0.93, 0.6, 0.66)
+    }
+}
+
+/// One finger (or the thumb) with its nail, pad or joints.
+fn draw_digit(cx: &mut Ctx, sk: &ArmSkeleton, joints: &[Vec3; 4], radii: &[f32; 4], kind: HandKind, thumb: bool) {
+    let skin = cx.skin;
+    draw_chain(cx, joints, radii, skin);
+    let r = cx.r();
+    let (j2, tip) = (joints[2], joints[3]);
+    let d = tip - j2;
+    let len = d.len();
+    if len < 1e-4 {
+        return;
+    }
+    let d = d * (1.0 / len);
+    // Out of the back of the digit: away from the palm (the thumb's back faces across).
+    let back = if thumb { sk.palm.at(Vec3::new(0.6, 0.0, -0.8)) } else { sk.palm.volar * -1.0 };
+    let back = (back - d * back.dot(d)).norm();
+    match kind {
+        HandKind::Human | HandKind::Alien if back.z > 0.3 => {
+            let rad = radii[3];
+            let c3 = tip - d * (0.4 * len) + back * (rad * 0.55);
+            let c = body_px(cx, c3);
+            let k = r * persp(cx, c3);
+            let along = body_px(cx, c3 + d * (0.32 * len)) - c;
+            let across = along.perp().norm() * (rad * 0.62 * k);
+            let pts: Vec<Vec2> = (0..16).map(|i| {
+                let t = i as f32 / 16.0 * 2.0 * PI;
+                c + along * t.cos() + across * t.sin()
+            })
+            .collect();
+            let a = 0.75 * smoothstep(0.3, 0.6, back.z);
+            cx.fill(smooth_closed(&pts), &solid(skin.mix(WHITE, 0.4), a), false);
+        }
+        HandKind::Paw if back.z < -0.25 => {
+            // Toe beans on the palm side.
+            let c3 = tip - d * (0.25 * len) - back * (radii[3] * 0.5);
+            let c = body_px(cx, c3);
+            let pr = radii[3] * 0.55 * r * persp(cx, c3);
+            let pad = paw_pad(cx);
+            cx.fill(PathBuilder::from_circle(c.x, c.y, pr), &solid(pad, 1.0), false);
+        }
+        HandKind::Robot => {
+            for (j, k) in [(joints[1], radii[1]), (joints[2], radii[2])] {
+                let (c, rad) = (body_px(cx, j), k * 0.72 * r * persp(cx, j));
+                cx.fill(PathBuilder::from_circle(c.x, c.y, rad), &solid(skin.shade(0.55), 1.0), false);
+            }
+        }
+        _ => {}
     }
 }
 
